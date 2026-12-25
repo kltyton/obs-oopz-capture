@@ -1,0 +1,19 @@
+OBS-OOPZ-Capture
+Copyright (c) 2026 Contributors to obs-oopz-capture
+
+This project includes or takes architectural inspiration from the following open-source projects:
+
+1. nlohmann/json (https://github.com/nlohmann/json)
+   Licensed under the MIT License.
+
+2. OBS Studio (https://github.com/obsproject/obs-studio)
+   Built against official libobs and obs-frontend-api public C API headers.
+
+3. WoaShi/VoicierVoice (https://github.com/WoaShi/VoicierVoice)
+   Licensed under the Apache License 2.0.
+   Inspired the browser WebRTC/TRTC/AudioWorklet OOPZ track interception approach
+   and local ephemeral Tampermonkey userscript installation workflow.
+
+4. Butterfly0v0/oopz-obs-speaking-overlay (https://github.com/Butterfly0v0/oopz-obs-speaking-overlay)
+   Referenced for documenting the OOPZ desktop client read-only local overlay
+   WebSocket protocol (ws://127.0.0.1:10274/).

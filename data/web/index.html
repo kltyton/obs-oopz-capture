@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OBS-OOPZ-Capture 控制面板</title>
+  <link rel="stylesheet" href="/assets/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">🎙️</div>
+      <div>
+        <h1>OBS-OOPZ-Capture</h1>
+        <span class="subtitle">OOPZ 多轨语音捕获与说话人标注中心</span>
+      </div>
+    </div>
+    <div class="status-pills">
+      <span class="pill" id="pillWeb"><i class="dot"></i>网页桥接</span>
+      <span class="pill" id="pillDesktopWs"><i class="dot"></i>桌面状态 10274</span>
+      <span class="pill" id="pillWasapi"><i class="dot"></i>桌面音频 WASAPI</span>
+      <span class="pill" id="pillRec"><i class="dot"></i>录制就绪</span>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="dashboard">📊 实时监控</button>
+    <button class="tab" data-tab="slots">🎚️ 槽位与音轨</button>
+    <button class="tab" data-tab="recording">💾 录制与标注</button>
+    <button class="tab" data-tab="capture">🔌 网页 / 桌面端</button>
+    <button class="tab" data-tab="overlay">✨ 画面 Overlay</button>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 1: DASHBOARD -->
+    <section class="panel active" id="tab-dashboard">
+      <div class="grid-2">
+        <div class="card">
+          <h3>运行模式与快捷测试</h3>
+          <div class="form-row">
+            <label>采集优先级模式</label>
+            <select id="cfgCaptureMode">
+              <option value="0">自动优先（网页版真分轨优先，未连时自动回退桌面端）</option>
+              <option value="1">仅网页版 OOPZ（100% 物理纯净独立分轨）</option>
+              <option value="2">仅 Windows 桌面客户端（WASAPI + 10274 智能分轨）</option>
+              <option value="3">双源融合（网页版音频 + 桌面端状态互补）</option>
+            </select>
+          </div>
+          <div class="btn-row">
+            <button id="btnToggleMock" class="btn secondary">🧪 开启 4 人模拟测试</button>
+            <button id="btnManualRec" class="btn primary">⏺️ 手动开始试录</button>
+            <button id="btnOpenRecFolder" class="btn ghost">📂 打开最近录制目录</button>
+          </div>
+          <div class="meta-bar" id="recMetaBar">
+            提示：按下 OBS “开始录制” 会自动同步开启多轨录制；也可点击“模拟测试”离线验证 OBS 混音器与分轨产物。
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>嵌入 OBS 停靠面板（Dock）</h3>
+          <p class="desc">你可以在 OBS 顶部菜单 <strong>停靠窗口 → 自定义浏览器停靠窗口</strong> 中添加下方地址，直接把本面板常驻嵌入 OBS 主界面：</p>
+          <div class="copy-box">
+            <input id="dockUrlInput" readonly />
+            <button class="btn secondary" data-copy="dockUrlInput">复制地址</button>
+          </div>
+          <p class="desc" style="margin-top:10px;">OBS 内添加音频源：来源列表点击 <strong>+ → OOPZ 成员独立音轨</strong>（为常用队友各建 1 个），再在“高级音频属性”中勾选 Track 1–6。</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3>在线频道成员与实时电平（VU）</h3>
+          <span class="badge" id="effectiveSourceBadge">等待音源...</span>
+        </div>
+        <div id="membersGrid" class="members-grid">
+          <div class="empty-state">尚未检测到频道成员。请打开 OOPZ 网页版/客户端加入语音频道，或点击上方「开启 4 人模拟测试」。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SLOTS -->
+    <section class="panel" id="tab-slots">
+      <div class="card">
+        <div class="card-header">
+          <h3>成员 → OBS 槽位映射（Slot 1–16）</h3>
+          <div class="inline-field">
+            <label>界面展示槽位数</label>
+            <input type="number" id="cfgVisibleSlots" min="1" max="16" value="4" style="width:68px;" />
+          </div>
+        </div>
+        <p class="desc">
+          常用 2–4 人开黑建议在 OBS 中添加 4 个「OOPZ 成员独立音轨」分别对应 Slot 1–4；超过 4 人时再添加 1 个「OOPZ 混音 / 叠麦兜底音轨」（模式选“仅未绑定槽位的其余成员”），独立多轨 WAV/FLAC 文件不受 6 轨上限限制，始终完整录下每一个人！
+        </p>
+        <div id="slotsGrid" class="slots-grid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: RECORDING & MARKERS -->
+    <section class="panel" id="tab-recording">
+      <div class="grid-2">
+        <div class="card">
+          <h3>同步多轨音频录制（突破 OBS 6 轨上限）</h3>
+          <label class="switch-row"><input type="checkbox" id="cfgSyncObs" /><span>跟随 OBS 开始 / 暂停 / 恢复 / 停止 自动同步录制</span></label>
+          <label class="switch-row"><input type="checkbox" id="cfgPerMember" /><span>为每位好友生成独立对齐音轨文件（01_昵称...）</span></label>
+          <label class="switch-row"><input type="checkbox" id="cfgFullMix" /><span>额外生成全员保底混音轨（00_full_mix）</span></label>
+          <label class="switch-row"><input type="checkbox" id="cfgUnassigned" /><span>生成未归属 / 提示音保底轨（99_unassigned）</span></label>
+
+          <div class="form-row">
+            <label>音频无损格式</label>
+            <select id="cfgAudioFormat">
+              <option value="0">WAV — PCM 16-bit / 48kHz（通用推荐）</option>
+              <option value="1">WAV — PCM 24-bit / 48kHz（高精度）</option>
+              <option value="2">WAV — IEEE Float 32-bit / 48kHz（防削波）</option>
+              <option value="3">FLAC — 16-bit 无损压缩（极小体积，静音极致压缩）</option>
+              <option value="4">FLAC — 24-bit 无损压缩（高精度省空间）</option>
+            </select>
+          </div>
+
+          <div class="form-row">
+            <label>输出声道</label>
+            <select id="cfgOutputChannels">
+              <option value="1">单声道 Mono（语音人声推荐，省 50% 体积）</option>
+              <option value="2">立体声 Stereo</option>
+            </select>
+          </div>
+
+          <label class="switch-row"><input type="checkbox" id="cfgFollowObsDir" /><span>自动归档至 OBS 录屏视频同目录（&lt;录像名&gt;_oopz_tracks）</span></label>
+          <div class="form-row">
+            <label>自定义输出根目录（取消跟随 OBS 时生效）</label>
+            <input type="text" id="cfgCustomOutputDir" placeholder="例如 D:\Recordings\OOPZ" />
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>说话人时间轴标注与 OBS 章节</h3>
+          <label class="switch-row"><input type="checkbox" id="cfgExportSrt" /><span>导出通用 SRT 说话人字幕（speakers.srt，剪映/PR/达芬奇通用）</span></label>
+          <label class="switch-row"><input type="checkbox" id="cfgExportAudacity" /><span>导出 Audacity 时间轴标签（speakers_audacity_labels.txt）</span></label>
+          <label class="switch-row"><input type="checkbox" id="cfgExportJson" /><span>导出结构化 JSON 时间轴与发言统计（speakers_timeline.json）</span></label>
+          <label class="switch-row"><input type="checkbox" id="cfgObsChapters" /><span>同步写入 OBS 原生视频章节标记（MKV / Hybrid MP4）</span></label>
+
+          <div class="form-row">
+            <label>OBS 章节最小写入间隔（秒，防刷屏）</label>
+            <input type="number" id="cfgChapterInterval" min="1" max="120" value="5" />
+          </div>
+          <div class="form-row">
+            <label>同说话人短停顿合并阈值（ms）</label>
+            <input type="number" id="cfgMergeGap" min="0" max="5000" step="50" value="300" />
+          </div>
+          <div class="form-row">
+            <label>最短有效发言时长过滤（ms）</label>
+            <input type="number" id="cfgMinDur" min="0" max="2000" step="20" value="120" />
+          </div>
+        </div>
+      </div>
+      <div class="actions-bar">
+        <button class="btn primary save-cfg-btn">💾 保存录制与标注配置</button>
+      </div>
+    </section>
+
+    <!-- TAB 4: CAPTURE SETTINGS -->
+    <section class="panel" id="tab-capture">
+      <div class="grid-2">
+        <div class="card">
+          <h3>🌐 网页版 OOPZ 物理纯净分轨桥接</h3>
+          <p class="desc">通过浏览器捕获 <code>web.oopz.cn</code> 的独立 WebRTC/TRTC 音轨，多人同时叠麦也 <strong>100% 零串音</strong>。以下两种安装方式任选其一即可：</p>
+          <div class="btn-row">
+            <a id="btnInstallUserscript" class="btn primary" target="_blank" href="/install/obs-oopz-capture.user.js">⚡ 一键安装 Tampermonkey 油猴脚本</a>
+            <button id="btnOpenExtFolder" class="btn secondary">🧩 打开 Chrome/Edge 扩展文件夹</button>
+          </div>
+          <p class="hint">免油猴扩展安装法：打开 Edge/Chrome <code>extensions</code> 页面 → 开启“开发人员模式” → 点击“加载解压缩的扩展” → 选择刚刚打开的 <code>browser-extension</code> 文件夹即可。</p>
+
+          <div class="form-row" style="margin-top:14px;">
+            <label>本地控制与桥接端口（修改后重启 OBS 生效）</label>
+            <input type="number" id="cfgServerPort" min="1024" max="65535" value="47821" />
+          </div>
+          <label class="switch-row"><input type="checkbox" id="cfgWebMutePage" /><span>桥接连接后静音原 OOPZ 网页（仅当你改由 OBS 音频监听收听时开启）</span></label>
+        </div>
+
+        <div class="card">
+          <h3>🖥️ Windows 桌面客户端 OOPZ 零风险智能分轨</h3>
+          <p class="desc">零侵入、不注入、零封号风险：使用 Win10/11 原生 WASAPI 进程捕获 + 读取 OOPZ 官方本地覆盖层频道。</p>
+
+          <div class="form-row">
+            <label>OOPZ 本地状态通道地址 / 端口</label>
+            <div class="split-2">
+              <input type="text" id="cfgDesktopHost" value="127.0.0.1" />
+              <input type="number" id="cfgDesktopPort" min="1" max="65535" value="10274" />
+            </div>
+          </div>
+
+          <div class="form-row">
+            <label>目标桌面进程（默认 Oopz.exe）</label>
+            <div class="split-2">
+              <input type="text" id="cfgDesktopProc" value="Oopz.exe" />
+              <select id="procSelect"><option value="0">自动按进程名匹配</option></select>
+            </div>
+            <button id="btnRefreshProcs" class="btn ghost small" style="margin-top:6px;">🔄 刷新运行中进程</button>
+          </div>
+
+          <div class="form-row">
+            <label>多人同时叠麦处理策略</label>
+            <select id="cfgOverlapPolicy">
+              <option value="0">分流到独立「叠麦混音轨 (90_overlap_mix)」并高亮标注（推荐）</option>
+              <option value="1">同时复制给所有正在叠麦的成员音轨</option>
+              <option value="2">优先保留最早开口的主发言人音轨</option>
+            </select>
+          </div>
+
+          <div class="form-row">
+            <label>静音挂尾保持 Tail Hold：<strong id="valTailHold">350</strong> ms（防切句丢气口）</label>
+            <input type="range" id="cfgTailHold" min="0" max="1500" step="25" value="350" />
+          </div>
+          <div class="form-row">
+            <label>前向延迟补偿 Lookahead：<strong id="valLookahead">50</strong> ms（防丢字头）</label>
+            <input type="range" id="cfgLookahead" min="0" max="250" step="10" value="50" />
+          </div>
+          <div class="form-row">
+            <label>排除“我自己”的昵称（防止桌面端自己说话误判路由）</label>
+            <input type="text" id="cfgSelfName" placeholder="也可在“实时监控”成员卡片中一键标记" />
+          </div>
+        </div>
+      </div>
+      <div class="actions-bar">
+        <button class="btn primary save-cfg-btn">💾 保存采集配置并重连桌面捕获</button>
+      </div>
+    </section>
+
+    <!-- TAB 5: OVERLAY STUDIO -->
+    <section class="panel" id="tab-overlay">
+      <div class="grid-2">
+        <div class="card">
+          <h3>OBS 画面说话人 Overlay 地址</h3>
+          <p class="desc">在 OBS 来源中添加 <strong>浏览器</strong>，粘贴下方地址（建议宽 800、高 160，默认透明背景）：</p>
+          <div class="copy-box">
+            <input id="overlayUrlInput" readonly />
+            <button class="btn secondary" data-copy="overlayUrlInput">复制地址</button>
+          </div>
+
+          <div class="form-row" style="margin-top:12px;">
+            <label>排列布局</label>
+            <select id="ovLayout">
+              <option value="horizontal">横向排布</option>
+              <option value="vertical">竖向排布</option>
+              <option value="grid">紧凑网格</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>头像大小：<strong id="valOvAvatar">56</strong> px</label>
+            <input type="range" id="ovAvatarSize" min="32" max="128" value="56" />
+          </div>
+          <div class="form-row">
+            <label>头像圆角：<strong id="valOvRadius">50</strong> %</label>
+            <input type="range" id="ovBorderRadius" min="0" max="50" value="50" />
+          </div>
+          <div class="form-row">
+            <label>昵称字号：<strong id="valOvFont">15</strong> px</label>
+            <input type="range" id="ovFontSize" min="11" max="32" value="15" />
+          </div>
+          <div class="form-row">
+            <label>未发言透明度：<strong id="valOvOpacity">0.55</strong></label>
+            <input type="range" id="ovOpacity" min="0.1" max="1.0" step="0.05" value="0.55" />
+          </div>
+          <div class="form-row">
+            <label>发言高亮主色</label>
+            <input type="color" id="ovAccent" value="#38bdf8" />
+          </div>
+          <label class="switch-row"><input type="checkbox" id="ovShowNames" /><span>显示昵称</span></label>
+          <label class="switch-row"><input type="checkbox" id="ovBounce" /><span>发言时头像弹性浮动</span></label>
+          <label class="switch-row"><input type="checkbox" id="ovOnlyTalking" /><span>仅显示正在说话的成员</span></label>
+          <label class="switch-row"><input type="checkbox" id="ovHideMuted" /><span>隐藏已静音成员</span></label>
+
+          <div class="actions-bar" style="justify-content:flex-start;">
+            <button class="btn primary save-cfg-btn">💾 保存 Overlay 样式</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>实时预览舞台</h3>
+          <div class="preview-stage">
+            <iframe id="overlayPreviewFrame" src="/overlay" allowtransparency="true"></iframe>
+          </div>
+          <p class="hint" style="margin-top:8px;">提示：可在“实时监控”中点击「开启 4 人模拟测试」实时查看多人说话亮灯与浮动效果。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+  <script src="/assets/app.js"></script>
+</body>
+</html>
