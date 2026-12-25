@@ -6,6 +6,9 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <nlohmann/json.hpp>
 #include <sstream>
 
@@ -78,9 +81,7 @@ bool DesktopOverlayWsClient::ParseMembersJson(const std::string& jsonText, bool&
                 m.id = rawId;
                 m.name = name;
                 m.localAvatarPath = item.value("avatar", "");
-                if (!m.localAvatarPath.empty()) {
-                    m.avatarUrl = "/api/avatar?path=" + UrlEncode(m.localAvatarPath);
-                }
+                m.avatarUrl = m.localAvatarPath;
                 m.sourceKind = SourceKind::DesktopClient;
                 m.talking = item.value("talking", false);
                 m.muted = item.value("muted", false);
@@ -94,12 +95,87 @@ bool DesktopOverlayWsClient::ParseMembersJson(const std::string& jsonText, bool&
     }
 }
 
+void DesktopOverlayWsClient::RefreshLocalDesktopProfile() {
+    const char* appData = std::getenv("APPDATA");
+    if (!appData || !*appData) return;
+
+    const std::filesystem::path oopzRoot = Utf8ToPath(appData) / "oopz";
+    std::error_code ec;
+    if (!std::filesystem::exists(oopzRoot, ec) || !std::filesystem::is_directory(oopzRoot, ec)) {
+        return;
+    }
+
+    std::filesystem::path bestAccountDir;
+    std::filesystem::file_time_type bestTime{};
+    bool foundAny = false;
+
+    for (const auto& entry : std::filesystem::directory_iterator(oopzRoot, ec)) {
+        if (!entry.is_directory(ec)) continue;
+        const auto profileFile = entry.path() / "user_detail_cache_key" / "user_detail_cache_key";
+        if (!std::filesystem::is_regular_file(profileFile, ec)) continue;
+        const auto ft = std::filesystem::last_write_time(profileFile, ec);
+        if (!ec && (!foundAny || ft > bestTime)) {
+            bestTime = ft;
+            bestAccountDir = entry.path();
+            foundAny = true;
+        }
+    }
+
+    if (!foundAny) return;
+
+    // Read only public display fields (uid, name, avatar)
+    try {
+        const auto profileFile = bestAccountDir / "user_detail_cache_key" / "user_detail_cache_key";
+        std::ifstream ifs(profileFile, std::ios::binary);
+        if (ifs) {
+            auto outer = nlohmann::json::parse(ifs);
+            if (outer.is_object() && outer.contains("user_detail_cache_key") &&
+                outer["user_detail_cache_key"].is_string()) {
+                auto inner = nlohmann::json::parse(outer["user_detail_cache_key"].get<std::string>());
+                if (inner.is_object() && inner.contains("data") && inner["data"].is_object()) {
+                    const auto& d = inner["data"];
+                    const std::string uid = d.value("uid", "");
+                    const std::string name = d.value("name", "");
+                    const std::string avatar = d.value("avatar", "");
+                    if (!uid.empty() || !name.empty() || !avatar.empty()) {
+                        hub_.SetAutoDetectedSelfProfile(uid, name, avatar);
+                    }
+                }
+            }
+        }
+    } catch (...) {
+    }
+
+    // Check whether OOPZ desktop is currently inside a voice room
+    try {
+        const auto roomFile = bestAccountDir / "voiceRoomEnterStateScope" / "voiceRoomEnterStateKey";
+        if (std::filesystem::is_regular_file(roomFile, ec)) {
+            std::ifstream ifs(roomFile, std::ios::binary);
+            if (ifs) {
+                auto rj = nlohmann::json::parse(ifs);
+                if (rj.is_object() && rj.contains("voiceRoomEntered") && rj["voiceRoomEntered"].is_boolean()) {
+                    hub_.SetDesktopLocalVoiceState(rj["voiceRoomEntered"].get<bool>());
+                }
+            }
+        }
+    } catch (...) {
+    }
+}
+
 void DesktopOverlayWsClient::RunLoop() {
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
 
+    RefreshLocalDesktopProfile();
+    auto lastProfileScan = std::chrono::steady_clock::now();
+
     while (running_.load()) {
         reconnectRequested_.store(false);
+        const auto nowTp = std::chrono::steady_clock::now();
+        if (nowTp - lastProfileScan >= std::chrono::seconds(4)) {
+            RefreshLocalDesktopProfile();
+            lastProfileScan = nowTp;
+        }
         const auto cfg = config_.Get();
 
         // Skip connecting when WebOnly mode is active
@@ -213,7 +289,7 @@ void DesktopOverlayWsClient::RunLoop() {
                     bool inVoice = false;
                     std::vector<MemberInfo> members;
                     if (ParseMembersJson(text, inVoice, members)) {
-                        hub_.SetDesktopWsStatus(true, inVoice, "");
+                        hub_.SetDesktopWsStatus(true, inVoice, "", true);
                         hub_.UpsertDesktopMembers(members);
                         if (onMembers_) {
                             onMembers_(inVoice, members);
@@ -230,7 +306,14 @@ void DesktopOverlayWsClient::RunLoop() {
             } else {
                 int err = WSAGetLastError();
                 // OOPZ desktop does not emit heartbeats; idle timeout means unchanged state.
-                if (err == WSAETIMEDOUT) continue;
+                if (err == WSAETIMEDOUT) {
+                    const auto t = std::chrono::steady_clock::now();
+                    if (t - lastProfileScan >= std::chrono::seconds(4)) {
+                        RefreshLocalDesktopProfile();
+                        lastProfileScan = t;
+                    }
+                    continue;
+                }
                 break;
             }
         }

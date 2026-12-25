@@ -3,9 +3,6 @@
 #include <obs-module.h>
 #include <util/platform.h>
 
-#include <windows.h>
-#include <shellapi.h>
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -30,7 +27,6 @@ struct MixSourceContext {
     int overflowAfterSlot = 4;
     float gainLinear = 1.0f;
 
-    // 10ms accumulator for clean multi-speaker WebBridge summing without timestamp collisions
     std::mutex mixMutex;
     std::vector<float> accumLeft;
     std::vector<float> accumRight;
@@ -41,11 +37,8 @@ struct MixSourceContext {
     std::thread flushThread;
 };
 
-bool OnMixOpenPanelClicked(obs_properties_t*, obs_property_t*, void*) {
-    if (!g_mixConfig) return false;
-    const auto cfg = g_mixConfig->Get();
-    const std::wstring url = L"http://127.0.0.1:" + std::to_wstring(cfg.serverPort) + L"/";
-    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+bool OnMixOpenSettingsClicked(obs_properties_t*, obs_property_t*, void*) {
+    ShowOopzDockPanel();
     return false;
 }
 
@@ -192,7 +185,8 @@ obs_properties_t* MixSourceProperties(void*) {
 
     obs_properties_add_int(props, "overflow_after", "兜底起始槽位之后 (Slot > N)", 1, kMaxSlots, 1);
     obs_properties_add_float_slider(props, "gain_db", obs_module_text("PropGainDb"), -30.0, 18.0, 0.5);
-    obs_properties_add_button2(props, "open_panel", obs_module_text("PropOpenPanel"), OnMixOpenPanelClicked, nullptr);
+    obs_properties_add_button2(props, "open_settings", obs_module_text("PropOpenPanel"),
+                               OnMixOpenSettingsClicked, nullptr);
     return props;
 }
 

@@ -12,4 +12,5 @@ third_party/obs-sdk/lib/*.def
 third_party/obs-sdk/lib/*.exp
 third_party/obs-sdk/lib/*.lib
 third_party/obs-sdk/include/
+third_party/qt6/
 !third_party/obs-sdk/README.md

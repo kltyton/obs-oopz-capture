@@ -14,25 +14,25 @@ constexpr uint32_t kDefaultSampleRate = 48000;
 constexpr uint32_t kDefaultChannels = 2;
 constexpr uint32_t kFrameBlockSamples = 480; // 10ms @ 48kHz
 constexpr int kMaxSlots = 16;
-constexpr uint16_t kDefaultServerPort = 47821;
 constexpr uint16_t kDefaultDesktopWsPort = 10274;
 
 // Special synthetic track IDs
+constexpr const char* kTrackIdSelf = "__self__";
 constexpr const char* kTrackIdFullMix = "__full_mix__";
 constexpr const char* kTrackIdOverlap = "__overlap__";
 constexpr const char* kTrackIdUnassigned = "__unassigned__";
 
 enum class CaptureMode : int {
-    AutoWebFirst = 0, // Prefer Web Bridge when active, fallback to Desktop WASAPI+WS
+    AutoWebFirst = 0, // 网页版连上时优先用网页版，否则用桌面客户端
     WebOnly = 1,
     DesktopOnly = 2,
-    Hybrid = 3 // Web audio + Desktop avatar/state enrichment
+    Hybrid = 3
 };
 
 enum class OverlapPolicy : int {
-    DedicatedOverlapTrack = 0, // Route multi-speaker frames to _overlap track
-    DuplicateToSpeakers = 1,   // Copy frame to every active speaker's track
-    PrimarySpeakerOnly = 2     // Keep earliest active speaker on their track
+    DedicatedOverlapTrack = 0, // 多人同时说话分流到叠麦轨
+    DuplicateToSpeakers = 1,   // 同时复制给每个发言人
+    PrimarySpeakerOnly = 2     // 保留最早开口的主发言人
 };
 
 enum class AudioFileFormat : int {
@@ -56,20 +56,9 @@ enum class MixSourceMode : int {
     OverlapAndUnassigned = 2
 };
 
-struct OverlayConfig {
-    bool enabled = true;
-    std::string layout = "horizontal"; // horizontal | vertical | grid
-    int avatarSize = 56;
-    int borderRadius = 50; // percent
-    int fontSize = 15;
-    bool showNames = true;
-    bool showMutedIcon = true;
-    bool onlyShowTalking = false;
-    bool hideMuted = false;
-    bool bounceOnTalk = true;
-    std::string accentColor = "#38bdf8";
-    double inactiveOpacity = 0.55;
-    int gap = 14;
+struct ProcessInfoItem {
+    uint32_t pid = 0;
+    std::string name;
 };
 
 struct SlotBinding {
@@ -81,25 +70,24 @@ struct SlotBinding {
 
 struct PluginConfig {
     CaptureMode captureMode = CaptureMode::AutoWebFirst;
-    uint16_t serverPort = kDefaultServerPort;
+    bool firstRunTracksCreated = false;
 
-    // Web bridge settings
+    // Web app settings
     bool webMuteOriginalPage = false;
 
     // Desktop client settings
     std::string desktopWsHost = "127.0.0.1";
     uint16_t desktopWsPort = kDefaultDesktopWsPort;
-    std::string desktopProcessName = "Oopz.exe";
+    std::string desktopProcessName = "oopz.exe";
     uint32_t desktopTargetPid = 0; // 0 = auto detect by process name
     OverlapPolicy overlapPolicy = OverlapPolicy::DedicatedOverlapTrack;
     int desktopTailHoldMs = 350;
     int desktopLookaheadMs = 50;
-    std::string selfMemberName; // Excluded from desktop remote speaker routing
+    std::string selfMemberName;
     std::string selfMemberId;
 
-    // Slot management
-    int visibleSlotCount = 4;
-    std::vector<SlotBinding> slotBindings; // Saved remembered bindings
+    // Slot bindings
+    std::vector<SlotBinding> slotBindings;
 
     // Recording & Export settings
     bool syncWithObsRecording = true;
@@ -107,7 +95,7 @@ struct PluginConfig {
     bool recordFullMixFile = true;
     bool recordUnassignedFile = true;
     AudioFileFormat audioFormat = AudioFileFormat::Wav16;
-    int outputChannels = 1; // 1 = mono (recommended for voice), 2 = stereo
+    int outputChannels = 1; // 1 = mono, 2 = stereo
     bool followObsOutputDir = true;
     std::string customOutputDir;
 
@@ -120,24 +108,22 @@ struct PluginConfig {
     int markerMergeGapMs = 300;
     int markerMinDurationMs = 120;
 
-    // Per-member persistent gain (dB) and mute overrides
+    // Per-member gain (dB) and mute
     std::map<std::string, float> memberGainDb;
     std::map<std::string, bool> memberMuted;
-
-    OverlayConfig overlay;
 };
 
 struct MemberInfo {
-    std::string id; // UID (web) or normalized name/raw_id (desktop)
+    std::string id;
     std::string name;
-    std::string avatarUrl;       // HTTPS URL or /api/avatar?path=...
-    std::string localAvatarPath; // Desktop cached file path
+    std::string avatarUrl;
+    std::string localAvatarPath;
     SourceKind sourceKind = SourceKind::Unknown;
     bool talking = false;
     bool muted = false;
     bool isSelf = false;
     bool active = true;
-    int assignedSlot = 0; // 1..16, 0 = unassigned/overflow
+    int assignedSlot = 0; // 1..16, 0 = overflow
     float rmsLevel = 0.0f;
     float peakLevel = 0.0f;
     float gainDb = 0.0f;
@@ -167,17 +153,26 @@ struct RecordingStatus {
 };
 
 struct SystemStatus {
+    bool webAppLaunched = false;
     bool webBridgeConnected = false;
     bool webInVoice = false;
     std::string webChannelName;
     int webTrackCount = 0;
+    uint64_t webAudioPackets = 0;
+    std::string webLastError;
 
     bool desktopWsConnected = false;
     bool desktopInVoice = false;
+    bool desktopLocalInVoiceRoom = false;
+    uint64_t desktopWsMessages = 0;
     bool desktopWasapiActive = false;
     uint32_t desktopCapturedPid = 0;
+    uint64_t desktopWasapiFrames = 0;
+    float desktopWasapiPeak = 0.0f;
     std::string desktopLastError;
 
+    std::string selfDetectedName;
+    bool webSelfAudioActive = false;
     bool mockActive = false;
     SourceKind effectiveSource = SourceKind::Unknown;
     RecordingStatus recording;
@@ -203,12 +198,6 @@ inline uint64_t NowSteadyNs() {
         duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
-inline uint64_t NowEpochMs() {
-    using namespace std::chrono;
-    return static_cast<uint64_t>(
-        duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
-}
-
 inline std::string SanitizeFileName(const std::string& raw) {
     std::string out;
     out.reserve(raw.size());
@@ -223,12 +212,8 @@ inline std::string SanitizeFileName(const std::string& raw) {
     while (!out.empty() && (out.back() == ' ' || out.back() == '.')) {
         out.pop_back();
     }
-    if (out.empty()) {
-        return "unnamed";
-    }
-    if (out.size() > 64) {
-        out.resize(64);
-    }
+    if (out.empty()) return "unnamed";
+    if (out.size() > 64) out.resize(64);
     return out;
 }
 

@@ -2,7 +2,7 @@
 
 #include "config/ConfigManager.h"
 #include "core/MemberAudioHub.h"
-#include "server/LocalServer.h"
+#include "core/Types.h"
 
 #include <atomic>
 #include <functional>
@@ -12,9 +12,6 @@
 
 namespace oopz {
 
-// Windows 10 (19044+) / Windows 11 native WASAPI Process Loopback capture.
-// Captures audio exclusively from the OOPZ desktop process tree without
-// virtual audio cables, drivers, or process injection.
 class WasapiProcessCapture {
 public:
     using AudioCallback = std::function<void(const float* stereo48k, uint32_t frameCount, uint64_t timestampNs)>;

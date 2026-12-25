@@ -43,9 +43,14 @@ public:
     void RemoveSpeakerStateListener(uint64_t handleId);
 
     // Source status updates
+    void SetWebAppStatus(bool launched, const std::string& lastError);
     void SetWebBridgeStatus(bool connected, bool inVoice, const std::string& channelName, int trackCount);
-    void SetDesktopWsStatus(bool connected, bool inVoice, const std::string& lastError);
+    void SetDesktopWsStatus(bool connected, bool inVoice, const std::string& lastError, bool incrementMsgCount = false);
+    void SetDesktopLocalVoiceState(bool inVoiceRoom);
+    void SetAutoDetectedSelfProfile(const std::string& uid, const std::string& name,
+                                    const std::string& avatarUrl, const std::string& localAvatarPath = "");
     void SetDesktopWasapiStatus(bool active, uint32_t pid, const std::string& lastError);
+    void ReportDesktopWasapiActivity(uint32_t frames, float peak);
     void SetMockActive(bool active);
     void SetRecordingStatus(const RecordingStatus& status);
 
@@ -56,6 +61,7 @@ public:
     void UpsertMockMembers(const std::vector<MemberInfo>& members);
 
     // Audio ingress
+    void PushSelfMicAudio48kStereo(const float* stereoInterleaved, uint32_t frameCount, uint64_t timestampNs);
     void PushWebAudioFrame(uint16_t webSlot, const float* samples, uint32_t frameCount,
                            uint32_t sampleRate, uint16_t channels, uint64_t timestampNs);
     void PushMemberAudio48kStereo(const std::string& memberId, const std::string& fallbackName,
@@ -75,6 +81,7 @@ public:
     // Queries
     SourceKind GetEffectiveSource() const;
     bool IsSourceAllowed(SourceKind kind) const;
+    bool IsSelfMember(const std::string& memberId, const std::string& memberName) const;
     SystemStatus GetSystemStatus() const;
     ActiveSpeakersSnapshot GetCurrentActiveSpeakers() const;
     std::vector<MemberInfo> GetMembers() const;
@@ -86,6 +93,9 @@ public:
     void ApplyConfig(const PluginConfig& cfg);
 
 private:
+    bool IsSelfMatchLocked(const std::string& id, const std::string& name) const;
+    void PushUnifiedSelfStereo(const float* stereoInterleaved, uint32_t frameCount,
+                               uint64_t timestampNs, SourceKind kind);
     void RecomputeSlotsLocked();
     void EmitActiveSpeakersIfChangedLocked(SourceKind kind, uint64_t nowNs);
     void DispatchToSinks(const StereoAudioChunk& chunk);
@@ -98,6 +108,9 @@ private:
     mutable std::mutex mutex_;
     PluginConfig config_;
     SystemStatus status_;
+    std::string autoSelfUid_;
+    std::string autoSelfName_;
+    uint64_t lastWebSelfAudioNs_ = 0;
 
     std::map<std::string, MemberInfo> members_;
     std::map<uint16_t, std::string> webSlotMap_;

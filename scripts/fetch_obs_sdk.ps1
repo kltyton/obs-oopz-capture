@@ -110,4 +110,17 @@ foreach ($dllName in @("obs", "obs-frontend-api")) {
     Write-Host "Generated $libPath ($($exports.Count - 2) exports)"
 }
 
-Write-Host "OBS SDK setup complete!"
+# Download Qt 6.6.3 qtbase MSVC x64 SDK if missing (for native OBS Qt6 Dock UI)
+$qtDir = Join-Path $Root "third_party\qt6\6.6.3\msvc2019_64"
+if (-not (Test-Path (Join-Path $qtDir "lib\cmake\Qt6\Qt6Config.cmake"))) {
+    Write-Host "Downloading Qt 6.6.3 qtbase MSVC x64 SDK..."
+    New-Item -ItemType Directory -Force -Path (Join-Path $Root "third_party\qt6") | Out-Null
+    $qtUrl = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_663/qt.qt6.663.win64_msvc2019_64/6.6.3-0-202403191840qtbase-Windows-Windows_10_22H2-MSVC2019-Windows-Windows_10_22H2-X86_64.7z"
+    $qtArchive = Join-Path $Root "third_party\qt6\qtbase.7z"
+    Invoke-WebRequest -Uri $qtUrl -OutFile $qtArchive -UseBasicParsing
+    tar -xf $qtArchive -C (Join-Path $Root "third_party\qt6")
+    Remove-Item $qtArchive -Force
+    Write-Host "Extracted Qt 6.6.3 SDK to $qtDir"
+}
+
+Write-Host "OBS + Qt6 SDK setup complete!"

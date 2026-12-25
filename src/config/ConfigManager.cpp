@@ -1,5 +1,6 @@
 #include "config/ConfigManager.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 
@@ -34,7 +35,7 @@ nlohmann::json ConfigManager::ConfigToJson(const PluginConfig& cfg) {
 
     return nlohmann::json{
         {"captureMode", static_cast<int>(cfg.captureMode)},
-        {"serverPort", cfg.serverPort},
+        {"firstRunTracksCreated", cfg.firstRunTracksCreated},
         {"webMuteOriginalPage", cfg.webMuteOriginalPage},
         {"desktopWsHost", cfg.desktopWsHost},
         {"desktopWsPort", cfg.desktopWsPort},
@@ -45,7 +46,6 @@ nlohmann::json ConfigManager::ConfigToJson(const PluginConfig& cfg) {
         {"desktopLookaheadMs", cfg.desktopLookaheadMs},
         {"selfMemberName", cfg.selfMemberName},
         {"selfMemberId", cfg.selfMemberId},
-        {"visibleSlotCount", cfg.visibleSlotCount},
         {"slotBindings", slots},
         {"syncWithObsRecording", cfg.syncWithObsRecording},
         {"recordPerMemberFiles", cfg.recordPerMemberFiles},
@@ -64,21 +64,6 @@ nlohmann::json ConfigManager::ConfigToJson(const PluginConfig& cfg) {
         {"markerMinDurationMs", cfg.markerMinDurationMs},
         {"memberGainDb", cfg.memberGainDb},
         {"memberMuted", cfg.memberMuted},
-        {"overlay", {
-            {"enabled", cfg.overlay.enabled},
-            {"layout", cfg.overlay.layout},
-            {"avatarSize", cfg.overlay.avatarSize},
-            {"borderRadius", cfg.overlay.borderRadius},
-            {"fontSize", cfg.overlay.fontSize},
-            {"showNames", cfg.overlay.showNames},
-            {"showMutedIcon", cfg.overlay.showMutedIcon},
-            {"onlyShowTalking", cfg.overlay.onlyShowTalking},
-            {"hideMuted", cfg.overlay.hideMuted},
-            {"bounceOnTalk", cfg.overlay.bounceOnTalk},
-            {"accentColor", cfg.overlay.accentColor},
-            {"inactiveOpacity", cfg.overlay.inactiveOpacity},
-            {"gap", cfg.overlay.gap},
-        }},
     };
 }
 
@@ -88,10 +73,7 @@ PluginConfig ConfigManager::ConfigFromJson(const nlohmann::json& j, const Plugin
 
     auto readInt = [&](const char* key, int minV, int maxV, int& dst) {
         if (j.contains(key) && j[key].is_number_integer()) {
-            int v = j[key].get<int>();
-            if (v < minV) v = minV;
-            if (v > maxV) v = maxV;
-            dst = v;
+            dst = std::clamp(j[key].get<int>(), minV, maxV);
         }
     };
     auto readBool = [&](const char* key, bool& dst) {
@@ -101,34 +83,26 @@ PluginConfig ConfigManager::ConfigFromJson(const nlohmann::json& j, const Plugin
         if (j.contains(key) && j[key].is_string()) dst = j[key].get<std::string>();
     };
 
-    int tmp = 0;
     if (j.contains("captureMode") && j["captureMode"].is_number_integer()) {
-        tmp = std::clamp(j["captureMode"].get<int>(), 0, 3);
-        cfg.captureMode = static_cast<CaptureMode>(tmp);
+        cfg.captureMode = static_cast<CaptureMode>(std::clamp(j["captureMode"].get<int>(), 0, 3));
     }
-    if (j.contains("serverPort") && j["serverPort"].is_number_integer()) {
-        tmp = std::clamp(j["serverPort"].get<int>(), 1024, 65535);
-        cfg.serverPort = static_cast<uint16_t>(tmp);
-    }
+    readBool("firstRunTracksCreated", cfg.firstRunTracksCreated);
     readBool("webMuteOriginalPage", cfg.webMuteOriginalPage);
     readStr("desktopWsHost", cfg.desktopWsHost);
     if (j.contains("desktopWsPort") && j["desktopWsPort"].is_number_integer()) {
-        tmp = std::clamp(j["desktopWsPort"].get<int>(), 1, 65535);
-        cfg.desktopWsPort = static_cast<uint16_t>(tmp);
+        cfg.desktopWsPort = static_cast<uint16_t>(std::clamp(j["desktopWsPort"].get<int>(), 1, 65535));
     }
     readStr("desktopProcessName", cfg.desktopProcessName);
     if (j.contains("desktopTargetPid") && j["desktopTargetPid"].is_number_unsigned()) {
         cfg.desktopTargetPid = j["desktopTargetPid"].get<uint32_t>();
     }
     if (j.contains("overlapPolicy") && j["overlapPolicy"].is_number_integer()) {
-        tmp = std::clamp(j["overlapPolicy"].get<int>(), 0, 2);
-        cfg.overlapPolicy = static_cast<OverlapPolicy>(tmp);
+        cfg.overlapPolicy = static_cast<OverlapPolicy>(std::clamp(j["overlapPolicy"].get<int>(), 0, 2));
     }
     readInt("desktopTailHoldMs", 0, 2000, cfg.desktopTailHoldMs);
     readInt("desktopLookaheadMs", 0, 300, cfg.desktopLookaheadMs);
     readStr("selfMemberName", cfg.selfMemberName);
     readStr("selfMemberId", cfg.selfMemberId);
-    readInt("visibleSlotCount", 1, kMaxSlots, cfg.visibleSlotCount);
 
     if (j.contains("slotBindings") && j["slotBindings"].is_array()) {
         cfg.slotBindings.clear();
@@ -150,8 +124,7 @@ PluginConfig ConfigManager::ConfigFromJson(const nlohmann::json& j, const Plugin
     readBool("recordFullMixFile", cfg.recordFullMixFile);
     readBool("recordUnassignedFile", cfg.recordUnassignedFile);
     if (j.contains("audioFormat") && j["audioFormat"].is_number_integer()) {
-        tmp = std::clamp(j["audioFormat"].get<int>(), 0, 4);
-        cfg.audioFormat = static_cast<AudioFileFormat>(tmp);
+        cfg.audioFormat = static_cast<AudioFileFormat>(std::clamp(j["audioFormat"].get<int>(), 0, 4));
     }
     readInt("outputChannels", 1, 2, cfg.outputChannels);
     readBool("followObsOutputDir", cfg.followObsOutputDir);
@@ -182,32 +155,13 @@ PluginConfig ConfigManager::ConfigFromJson(const nlohmann::json& j, const Plugin
         }
     }
 
-    if (j.contains("overlay") && j["overlay"].is_object()) {
-        const auto& ov = j["overlay"];
-        cfg.overlay.enabled = ov.value("enabled", cfg.overlay.enabled);
-        cfg.overlay.layout = ov.value("layout", cfg.overlay.layout);
-        cfg.overlay.avatarSize = std::clamp(ov.value("avatarSize", cfg.overlay.avatarSize), 24, 160);
-        cfg.overlay.borderRadius = std::clamp(ov.value("borderRadius", cfg.overlay.borderRadius), 0, 50);
-        cfg.overlay.fontSize = std::clamp(ov.value("fontSize", cfg.overlay.fontSize), 10, 48);
-        cfg.overlay.showNames = ov.value("showNames", cfg.overlay.showNames);
-        cfg.overlay.showMutedIcon = ov.value("showMutedIcon", cfg.overlay.showMutedIcon);
-        cfg.overlay.onlyShowTalking = ov.value("onlyShowTalking", cfg.overlay.onlyShowTalking);
-        cfg.overlay.hideMuted = ov.value("hideMuted", cfg.overlay.hideMuted);
-        cfg.overlay.bounceOnTalk = ov.value("bounceOnTalk", cfg.overlay.bounceOnTalk);
-        cfg.overlay.accentColor = ov.value("accentColor", cfg.overlay.accentColor);
-        cfg.overlay.inactiveOpacity = std::clamp(ov.value("inactiveOpacity", cfg.overlay.inactiveOpacity), 0.1, 1.0);
-        cfg.overlay.gap = std::clamp(ov.value("gap", cfg.overlay.gap), 2, 64);
-    }
-
     return cfg;
 }
 
 bool ConfigManager::LoadFromFile(const std::filesystem::path& path) {
     std::lock_guard<std::mutex> lock(mutex_);
     configPath_ = path;
-    if (!std::filesystem::exists(path)) {
-        return false;
-    }
+    if (!std::filesystem::exists(path)) return false;
     try {
         std::ifstream ifs(path, std::ios::binary);
         if (!ifs) return false;
@@ -265,9 +219,7 @@ void ConfigManager::Update(const PluginConfig& newConfig, bool persist) {
         config_ = newConfig;
         cbs = listeners_;
     }
-    if (persist) {
-        SaveToFile();
-    }
+    if (persist) SaveToFile();
     for (const auto& cb : cbs) {
         if (cb) cb(newConfig);
     }
@@ -282,9 +234,7 @@ bool ConfigManager::UpdateFromJson(const nlohmann::json& j, bool persist) {
         config_ = updated;
         cbs = listeners_;
     }
-    if (persist) {
-        SaveToFile();
-    }
+    if (persist) SaveToFile();
     for (const auto& cb : cbs) {
         if (cb) cb(updated);
     }

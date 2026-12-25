@@ -1,0 +1,767 @@
+#include "ui/OopzDockWidget.h"
+
+#include <QDir>
+#include <QHBoxLayout>
+#include <QScrollArea>
+#include <QStandardPaths>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+
+namespace oopz {
+
+namespace {
+
+QString FormatDurationMs(uint64_t ms) {
+    const uint64_t totalSec = ms / 1000;
+    const uint64_t h = totalSec / 3600;
+    const uint64_t m = (totalSec % 3600) / 60;
+    const uint64_t s = totalSec % 60;
+    char buf[32];
+    if (h > 0) {
+        std::snprintf(buf, sizeof(buf), "%02llu:%02llu:%02llu",
+                      static_cast<unsigned long long>(h),
+                      static_cast<unsigned long long>(m),
+                      static_cast<unsigned long long>(s));
+    } else {
+        std::snprintf(buf, sizeof(buf), "%02llu:%02llu",
+                      static_cast<unsigned long long>(m),
+                      static_cast<unsigned long long>(s));
+    }
+    return QString::fromLatin1(buf);
+}
+
+QLabel* MakeFieldLabel(const QString& text, QWidget* parent) {
+    auto* lbl = new QLabel(text, parent);
+    lbl->setStyleSheet(QStringLiteral("color: #B5BAC1; font-size: 12px; background: transparent;"));
+    return lbl;
+}
+
+const char* kDockStyleSheet = R"QSS(
+QWidget#oopzDockRoot {
+    background-color: #111214;
+    color: #F2F3F5;
+    font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+}
+QScrollArea {
+    background: transparent;
+    border: none;
+}
+QScrollBar:vertical {
+    background: transparent;
+    width: 6px;
+    margin: 2px 0;
+}
+QScrollBar::handle:vertical {
+    background: #2D3038;
+    border-radius: 3px;
+    min-height: 24px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #3F434E;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+QFrame#oopzCard {
+    background-color: #1A1B1F;
+    border: 1px solid #26282E;
+    border-radius: 10px;
+}
+QComboBox, QSpinBox, QLineEdit {
+    background-color: #141518;
+    color: #F2F3F5;
+    border: 1px solid #2C2F37;
+    border-radius: 7px;
+    padding: 5px 9px;
+    font-size: 12px;
+    min-height: 20px;
+}
+QComboBox:hover, QSpinBox:hover, QLineEdit:hover {
+    border-color: #3E424D;
+}
+QComboBox:focus, QSpinBox:focus, QLineEdit:focus {
+    border-color: #22C55E;
+}
+QComboBox::drop-down {
+    border: none;
+    width: 22px;
+}
+QComboBox QAbstractItemView {
+    background-color: #1A1B1F;
+    color: #F2F3F5;
+    border: 1px solid #2F323B;
+    selection-background-color: #262932;
+    outline: none;
+}
+QCheckBox {
+    color: #DBDEE1;
+    font-size: 12px;
+    spacing: 8px;
+    background: transparent;
+}
+QCheckBox::indicator {
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+    border: 1px solid #3A3D47;
+    background: #141518;
+}
+QCheckBox::indicator:checked {
+    background: #22C55E;
+    border-color: #22C55E;
+}
+QPushButton#oopzSecondaryBtn {
+    background-color: #22242A;
+    color: #E3E5E8;
+    border: 1px solid #2E313A;
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 12px;
+    font-weight: 500;
+}
+QPushButton#oopzSecondaryBtn:hover {
+    background-color: #2A2D35;
+    border-color: #3C404C;
+}
+QPushButton#oopzPillBtn {
+    background-color: #1C1E23;
+    color: #B5BAC1;
+    border: 1px solid #2A2D35;
+    border-radius: 7px;
+    padding: 3px 9px;
+    font-size: 11px;
+}
+QPushButton#oopzPillBtn:hover {
+    background-color: #252830;
+    color: #F2F3F5;
+}
+QPushButton#oopzAdvToggle {
+    background-color: #17181C;
+    color: #949BA4;
+    border: 1px solid #24262C;
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 12px;
+    text-align: left;
+}
+QPushButton#oopzAdvToggle:hover {
+    background-color: #1E2026;
+    color: #E3E5E8;
+}
+)QSS";
+
+} // namespace
+
+OopzDockWidget::OopzDockWidget(MemberAudioHub* hub, ConfigManager* config,
+                               ObsAutoTrackSync* autoSync, SettingsHostActions actions,
+                               QWidget* parent)
+    : QWidget(parent),
+      hub_(hub),
+      config_(config),
+      autoSync_(autoSync),
+      actions_(std::move(actions)) {
+    setObjectName(QStringLiteral("oopzDockRoot"));
+    setMinimumWidth(320);
+    setMinimumHeight(340);
+    resize(340, 440);
+    setStyleSheet(QString::fromLatin1(kDockStyleSheet));
+
+    avatarLoader_ = new AvatarLoader(this);
+    connect(avatarLoader_, &AvatarLoader::AvatarReady, this, [this](const QString& src) {
+        for (auto& [id, card] : cardWidgets_) {
+            if (card) card->RefreshAvatarIfMatches(src);
+        }
+    });
+
+    BuildUi();
+    LoadSettingsToControls();
+    SwitchTab(0);
+
+    uiTimer_ = new QTimer(this);
+    uiTimer_->setInterval(50);
+    connect(uiTimer_, &QTimer::timeout, this, &OopzDockWidget::OnUiTick);
+    uiTimer_->start();
+
+    syncTimer_ = new QTimer(this);
+    syncTimer_->setInterval(500);
+    connect(syncTimer_, &QTimer::timeout, this, &OopzDockWidget::OnSyncTick);
+    syncTimer_->start();
+}
+
+OopzDockWidget::~OopzDockWidget() {
+    Shutdown();
+}
+
+void OopzDockWidget::SetObsReady(bool ready) {
+    obsReady_ = ready;
+    if (ready) {
+        OnSyncTick();
+    }
+}
+
+void OopzDockWidget::Shutdown() {
+    if (uiTimer_) uiTimer_->stop();
+    if (syncTimer_) syncTimer_->stop();
+    obsReady_ = false;
+}
+
+void OopzDockWidget::BuildUi() {
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(10, 10, 10, 10);
+    root->setSpacing(10);
+
+    // Top bar: segmented [状态 | 设置] pill + live status dot
+    auto* header = new QHBoxLayout();
+    header->setContentsMargins(0, 0, 0, 0);
+    header->setSpacing(8);
+
+    auto* segBox = new QFrame(this);
+    segBox->setStyleSheet(QStringLiteral(
+        "background: #17181C; border: 1px solid #25272E; border-radius: 9px;"));
+    auto* segLayout = new QHBoxLayout(segBox);
+    segLayout->setContentsMargins(3, 3, 3, 3);
+    segLayout->setSpacing(2);
+
+    tabStatusBtn_ = new QPushButton(QStringLiteral("状态"), segBox);
+    tabSettingsBtn_ = new QPushButton(QStringLiteral("设置"), segBox);
+    tabStatusBtn_->setCursor(Qt::PointingHandCursor);
+    tabSettingsBtn_->setCursor(Qt::PointingHandCursor);
+    tabStatusBtn_->setFixedHeight(26);
+    tabSettingsBtn_->setFixedHeight(26);
+    tabStatusBtn_->setMinimumWidth(56);
+    tabSettingsBtn_->setMinimumWidth(56);
+    connect(tabStatusBtn_, &QPushButton::clicked, this, [this]() { SwitchTab(0); });
+    connect(tabSettingsBtn_, &QPushButton::clicked, this, [this]() { SwitchTab(1); });
+
+    segLayout->addWidget(tabStatusBtn_);
+    segLayout->addWidget(tabSettingsBtn_);
+    header->addWidget(segBox, 0, Qt::AlignLeft);
+
+    header->addStretch(1);
+
+    auto* statusPill = new QFrame(this);
+    statusPill->setStyleSheet(QStringLiteral(
+        "background: #17181C; border: 1px solid #25272E; border-radius: 11px;"));
+    auto* pillLay = new QHBoxLayout(statusPill);
+    pillLay->setContentsMargins(9, 4, 10, 4);
+    pillLay->setSpacing(6);
+
+    statusDot_ = new QLabel(statusPill);
+    statusDot_->setFixedSize(7, 7);
+    statusDot_->setStyleSheet(QStringLiteral("background: #64748B; border-radius: 3px;"));
+    pillLay->addWidget(statusDot_);
+
+    statusBadgeText_ = new QLabel(QStringLiteral("待机"), statusPill);
+    statusBadgeText_->setStyleSheet(QStringLiteral(
+        "color: #C4C9D2; font-size: 11px; font-weight: 500; background: transparent;"));
+    pillLay->addWidget(statusBadgeText_);
+
+    header->addWidget(statusPill, 0, Qt::AlignRight);
+    root->addLayout(header);
+
+    // Main stacked pages: 0 = 状态, 1 = 设置
+    pages_ = new QStackedWidget(this);
+    pages_->addWidget(BuildStatusPage());
+    pages_->addWidget(BuildSettingsPage());
+    root->addWidget(pages_, 1);
+}
+
+QWidget* OopzDockWidget::BuildStatusPage() {
+    auto* page = new QWidget(this);
+    auto* lay = new QVBoxLayout(page);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(8);
+
+    // Compact channel info + quick utility pills
+    auto* subBar = new QHBoxLayout();
+    subBar->setContentsMargins(2, 0, 2, 0);
+    subBar->setSpacing(6);
+
+    channelTitleLabel_ = new QLabel(QStringLiteral("语音频道"), page);
+    channelTitleLabel_->setStyleSheet(QStringLiteral(
+        "color: #8E9297; font-size: 12px; font-weight: 500; background: transparent;"));
+    subBar->addWidget(channelTitleLabel_, 1);
+
+    quickWebBtn_ = new QPushButton(QStringLiteral("网页版"), page);
+    quickWebBtn_->setObjectName(QStringLiteral("oopzPillBtn"));
+    quickWebBtn_->setCursor(Qt::PointingHandCursor);
+    quickWebBtn_->setToolTip(QStringLiteral("打开内置 OOPZ 网页版窗口"));
+    connect(quickWebBtn_, &QPushButton::clicked, this, [this]() {
+        if (actions_.onLaunchWebApp) actions_.onLaunchWebApp();
+    });
+    subBar->addWidget(quickWebBtn_);
+
+    quickFolderBtn_ = new QPushButton(QStringLiteral("录轨目录"), page);
+    quickFolderBtn_->setObjectName(QStringLiteral("oopzPillBtn"));
+    quickFolderBtn_->setCursor(Qt::PointingHandCursor);
+    connect(quickFolderBtn_, &QPushButton::clicked, this, [this]() {
+        if (!actions_.onOpenFolder) return;
+        std::string dir;
+        if (hub_) dir = hub_->GetSystemStatus().recording.sessionDir;
+        if (dir.empty() && config_) {
+            const auto c = config_->Get();
+            if (!c.followObsOutputDir && !c.customOutputDir.empty()) dir = c.customOutputDir;
+        }
+        if (dir.empty()) {
+            const char* up = std::getenv("USERPROFILE");
+            auto p = (up ? Utf8ToPath(up) / "Videos" : std::filesystem::temp_directory_path()) / "OBS-OOPZ-Tracks";
+            std::error_code ec;
+            std::filesystem::create_directories(p, ec);
+            dir = PathToUtf8(p);
+        }
+        actions_.onOpenFolder(dir);
+    });
+    subBar->addWidget(quickFolderBtn_);
+    lay->addLayout(subBar);
+
+    // Scrollable member cards
+    auto* scroll = new QScrollArea(page);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+    memberListContainer_ = new QWidget(scroll);
+    memberListContainer_->setStyleSheet(QStringLiteral("background: transparent;"));
+    memberListLayout_ = new QVBoxLayout(memberListContainer_);
+    memberListLayout_->setContentsMargins(0, 0, 2, 0);
+    memberListLayout_->setSpacing(7);
+    memberListLayout_->addStretch(1);
+
+    scroll->setWidget(memberListContainer_);
+    lay->addWidget(scroll, 1);
+
+    // Conditional minimal 1-line hint (hidden by default)
+    hintBanner_ = new QLabel(page);
+    hintBanner_->setWordWrap(true);
+    hintBanner_->setStyleSheet(QStringLiteral(
+        "background: #181A1F; color: #949BA4; border: 1px solid #262932; "
+        "border-radius: 8px; padding: 7px 10px; font-size: 11px;"));
+    hintBanner_->hide();
+    lay->addWidget(hintBanner_);
+
+    return page;
+}
+
+QWidget* OopzDockWidget::BuildSettingsPage() {
+    auto* scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+    auto* container = new QWidget(scroll);
+    container->setStyleSheet(QStringLiteral("background: transparent;"));
+    auto* lay = new QVBoxLayout(container);
+    lay->setContentsMargins(0, 0, 2, 4);
+    lay->setSpacing(10);
+
+    // 1. Essential settings card
+    auto* basicCard = new QFrame(container);
+    basicCard->setObjectName(QStringLiteral("oopzCard"));
+    auto* bLay = new QVBoxLayout(basicCard);
+    bLay->setContentsMargins(12, 12, 12, 12);
+    bLay->setSpacing(10);
+
+    bLay->addWidget(MakeFieldLabel(QStringLiteral("连接方式"), basicCard));
+    modeCombo_ = new QComboBox(basicCard);
+    modeCombo_->addItem(QStringLiteral("自动匹配（网页版 / 桌面端）"), static_cast<int>(CaptureMode::AutoWebFirst));
+    modeCombo_->addItem(QStringLiteral("仅 OOPZ 网页版"), static_cast<int>(CaptureMode::WebOnly));
+    modeCombo_->addItem(QStringLiteral("仅 OOPZ 桌面端"), static_cast<int>(CaptureMode::DesktopOnly));
+    bLay->addWidget(modeCombo_);
+
+    bLay->addWidget(MakeFieldLabel(QStringLiteral("分轨录音格式"), basicCard));
+    formatCombo_ = new QComboBox(basicCard);
+    formatCombo_->addItem(QStringLiteral("WAV 16-bit（通用推荐）"), static_cast<int>(AudioFileFormat::Wav16));
+    formatCombo_->addItem(QStringLiteral("WAV 24-bit"), static_cast<int>(AudioFileFormat::Wav24));
+    formatCombo_->addItem(QStringLiteral("WAV 32-bit 浮点"), static_cast<int>(AudioFileFormat::WavFloat32));
+    formatCombo_->addItem(QStringLiteral("FLAC 16-bit 无损压缩"), static_cast<int>(AudioFileFormat::Flac16));
+    formatCombo_->addItem(QStringLiteral("FLAC 24-bit 无损压缩"), static_cast<int>(AudioFileFormat::Flac24));
+    bLay->addWidget(formatCombo_);
+
+    syncRecCheck_ = new QCheckBox(QStringLiteral("随 OBS 录制自动生成每人独立音轨与字幕"), basicCard);
+    bLay->addWidget(syncRecCheck_);
+
+    openWebSettingsBtn_ = new QPushButton(QStringLiteral("打开 OOPZ 网页版窗口"), basicCard);
+    openWebSettingsBtn_->setObjectName(QStringLiteral("oopzSecondaryBtn"));
+    openWebSettingsBtn_->setCursor(Qt::PointingHandCursor);
+    connect(openWebSettingsBtn_, &QPushButton::clicked, this, [this]() {
+        if (actions_.onLaunchWebApp) actions_.onLaunchWebApp();
+    });
+    bLay->addWidget(openWebSettingsBtn_);
+
+    lay->addWidget(basicCard);
+
+    // 2. Collapsible Advanced Settings (collapsed by default)
+    advToggleBtn_ = new QPushButton(QStringLiteral("▸  高级设置"), container);
+    advToggleBtn_->setObjectName(QStringLiteral("oopzAdvToggle"));
+    advToggleBtn_->setCursor(Qt::PointingHandCursor);
+    lay->addWidget(advToggleBtn_);
+
+    advPanel_ = new QFrame(container);
+    advPanel_->setObjectName(QStringLiteral("oopzCard"));
+    advPanel_->hide();
+    auto* aLay = new QVBoxLayout(advPanel_);
+    aLay->setContentsMargins(12, 12, 12, 12);
+    aLay->setSpacing(9);
+
+    aLay->addWidget(MakeFieldLabel(QStringLiteral("桌面端进程名"), advPanel_));
+    processCombo_ = new QComboBox(advPanel_);
+    processCombo_->setEditable(true);
+    aLay->addWidget(processCombo_);
+
+    auto* portRow = new QHBoxLayout();
+    portRow->addWidget(MakeFieldLabel(QStringLiteral("桌面端状态端口"), advPanel_), 1);
+    portSpin_ = new QSpinBox(advPanel_);
+    portSpin_->setRange(1, 65535);
+    portSpin_->setFixedWidth(96);
+    portRow->addWidget(portSpin_);
+    aLay->addLayout(portRow);
+
+    aLay->addWidget(MakeFieldLabel(QStringLiteral("自己的昵称（留空自动识别）"), advPanel_));
+    selfNameEdit_ = new QLineEdit(advPanel_);
+    selfNameEdit_->setPlaceholderText(QStringLiteral("自动识别 OOPZ 登录账号"));
+    aLay->addWidget(selfNameEdit_);
+
+    aLay->addWidget(MakeFieldLabel(QStringLiteral("桌面端多人同时说话策略"), advPanel_));
+    overlapCombo_ = new QComboBox(advPanel_);
+    overlapCombo_->addItem(QStringLiteral("独立叠麦轨（推荐）"), static_cast<int>(OverlapPolicy::DedicatedOverlapTrack));
+    overlapCombo_->addItem(QStringLiteral("同时写入发言双方"), static_cast<int>(OverlapPolicy::DuplicateToSpeakers));
+    overlapCombo_->addItem(QStringLiteral("保留先开口主发言人"), static_cast<int>(OverlapPolicy::PrimarySpeakerOnly));
+    aLay->addWidget(overlapCombo_);
+
+    auto* timingRow = new QHBoxLayout();
+    timingRow->setSpacing(8);
+    auto* tailCol = new QVBoxLayout();
+    tailCol->setSpacing(4);
+    tailCol->addWidget(MakeFieldLabel(QStringLiteral("尾音保持 (ms)"), advPanel_));
+    tailHoldSpin_ = new QSpinBox(advPanel_);
+    tailHoldSpin_->setRange(0, 2000);
+    tailHoldSpin_->setSingleStep(50);
+    tailCol->addWidget(tailHoldSpin_);
+    timingRow->addLayout(tailCol);
+
+    auto* lookCol = new QVBoxLayout();
+    lookCol->setSpacing(4);
+    lookCol->addWidget(MakeFieldLabel(QStringLiteral("前瞻缓冲 (ms)"), advPanel_));
+    lookaheadSpin_ = new QSpinBox(advPanel_);
+    lookaheadSpin_->setRange(0, 200);
+    lookaheadSpin_->setSingleStep(10);
+    lookCol->addWidget(lookaheadSpin_);
+    timingRow->addLayout(lookCol);
+    aLay->addLayout(timingRow);
+
+    aLay->addWidget(MakeFieldLabel(QStringLiteral("分轨声道"), advPanel_));
+    channelsCombo_ = new QComboBox(advPanel_);
+    channelsCombo_->addItem(QStringLiteral("单声道（推荐，省空间）"), 1);
+    channelsCombo_->addItem(QStringLiteral("立体声"), 2);
+    aLay->addWidget(channelsCombo_);
+
+    followDirCheck_ = new QCheckBox(QStringLiteral("分轨文件跟随 OBS 录像目录"), advPanel_);
+    aLay->addWidget(followDirCheck_);
+
+    customDirEdit_ = new QLineEdit(advPanel_);
+    customDirEdit_->setPlaceholderText(QStringLiteral("自定义分轨保存目录（取消上方勾选时生效）"));
+    aLay->addWidget(customDirEdit_);
+
+    exportSrtCheck_ = new QCheckBox(QStringLiteral("导出 SRT 说话人字幕"), advPanel_);
+    exportAudacityCheck_ = new QCheckBox(QStringLiteral("导出 Audacity 标签"), advPanel_);
+    exportJsonCheck_ = new QCheckBox(QStringLiteral("导出 JSON 时间线"), advPanel_);
+    writeChaptersCheck_ = new QCheckBox(QStringLiteral("写入 OBS 章节标记"), advPanel_);
+    aLay->addWidget(exportSrtCheck_);
+    aLay->addWidget(exportAudacityCheck_);
+    aLay->addWidget(exportJsonCheck_);
+    aLay->addWidget(writeChaptersCheck_);
+
+    auto* toolsRow = new QHBoxLayout();
+    toolsRow->setSpacing(8);
+    manualRecBtn_ = new QPushButton(QStringLiteral("手动开始录轨"), advPanel_);
+    manualRecBtn_->setObjectName(QStringLiteral("oopzSecondaryBtn"));
+    manualRecBtn_->setCursor(Qt::PointingHandCursor);
+    connect(manualRecBtn_, &QPushButton::clicked, this, [this]() {
+        if (!hub_ || !actions_.onToggleManualRecording) return;
+        const bool active = hub_->GetSystemStatus().recording.active;
+        actions_.onToggleManualRecording(!active);
+    });
+    toolsRow->addWidget(manualRecBtn_, 1);
+
+    mockToggleBtn_ = new QPushButton(QStringLiteral("模拟 4 人测试"), advPanel_);
+    mockToggleBtn_->setObjectName(QStringLiteral("oopzSecondaryBtn"));
+    mockToggleBtn_->setCursor(Qt::PointingHandCursor);
+    connect(mockToggleBtn_, &QPushButton::clicked, this, [this]() {
+        if (!hub_ || !actions_.onToggleMock) return;
+        const bool active = hub_->GetSystemStatus().mockActive;
+        actions_.onToggleMock(!active);
+    });
+    toolsRow->addWidget(mockToggleBtn_, 1);
+    aLay->addLayout(toolsRow);
+
+    lay->addWidget(advPanel_);
+    lay->addStretch(1);
+
+    connect(advToggleBtn_, &QPushButton::clicked, this, [this]() {
+        const bool nextVis = !advPanel_->isVisible();
+        advPanel_->setVisible(nextVis);
+        advToggleBtn_->setText(nextVis ? QStringLiteral("▾  高级设置") : QStringLiteral("▸  高级设置"));
+        if (nextVis) RefreshProcessList();
+    });
+
+    // Auto-save whenever any setting changes
+    auto bindSave = [this]() { SaveSettingsFromControls(); };
+    connect(modeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindSave);
+    connect(formatCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindSave);
+    connect(syncRecCheck_, &QCheckBox::toggled, this, bindSave);
+    connect(processCombo_, &QComboBox::currentTextChanged, this, bindSave);
+    connect(portSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, bindSave);
+    connect(selfNameEdit_, &QLineEdit::editingFinished, this, bindSave);
+    connect(overlapCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindSave);
+    connect(tailHoldSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, bindSave);
+    connect(lookaheadSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, bindSave);
+    connect(channelsCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindSave);
+    connect(followDirCheck_, &QCheckBox::toggled, this, bindSave);
+    connect(customDirEdit_, &QLineEdit::editingFinished, this, bindSave);
+    connect(exportSrtCheck_, &QCheckBox::toggled, this, bindSave);
+    connect(exportAudacityCheck_, &QCheckBox::toggled, this, bindSave);
+    connect(exportJsonCheck_, &QCheckBox::toggled, this, bindSave);
+    connect(writeChaptersCheck_, &QCheckBox::toggled, this, bindSave);
+
+    scroll->setWidget(container);
+    return scroll;
+}
+
+void OopzDockWidget::SwitchTab(int index) {
+    pages_->setCurrentIndex(index);
+    const QString activeCss = QStringLiteral(
+        "background: #272932; color: #F2F3F5; border: none; border-radius: 6px; "
+        "font-size: 12px; font-weight: 600; padding: 0 12px;");
+    const QString idleCss = QStringLiteral(
+        "background: transparent; color: #8E9297; border: none; border-radius: 6px; "
+        "font-size: 12px; font-weight: 500; padding: 0 12px;");
+    tabStatusBtn_->setStyleSheet(index == 0 ? activeCss : idleCss);
+    tabSettingsBtn_->setStyleSheet(index == 1 ? activeCss : idleCss);
+}
+
+void OopzDockWidget::RefreshProcessList() {
+    if (!processCombo_ || !config_) return;
+    loadingSettings_ = true;
+    const QString current = QString::fromStdString(config_->Get().desktopProcessName);
+    processCombo_->clear();
+    processCombo_->addItem(QStringLiteral("oopz.exe"));
+    if (actions_.onListProcesses) {
+        auto procs = actions_.onListProcesses();
+        for (const auto& p : procs) {
+            const QString nm = QString::fromStdString(p.name);
+            if (nm.compare(QStringLiteral("oopz.exe"), Qt::CaseInsensitive) == 0) continue;
+            if (processCombo_->findText(nm, Qt::MatchFixedString) < 0) {
+                processCombo_->addItem(nm);
+            }
+        }
+    }
+    processCombo_->setCurrentText(current.isEmpty() ? QStringLiteral("oopz.exe") : current);
+    loadingSettings_ = false;
+}
+
+void OopzDockWidget::LoadSettingsToControls() {
+    if (!config_) return;
+    loadingSettings_ = true;
+    const auto cfg = config_->Get();
+
+    auto setComboByData = [](QComboBox* cb, int val) {
+        int idx = cb->findData(val);
+        if (idx >= 0) cb->setCurrentIndex(idx);
+    };
+
+    setComboByData(modeCombo_, static_cast<int>(cfg.captureMode));
+    setComboByData(formatCombo_, static_cast<int>(cfg.audioFormat));
+    syncRecCheck_->setChecked(cfg.syncWithObsRecording);
+
+    processCombo_->setCurrentText(QString::fromStdString(cfg.desktopProcessName));
+    portSpin_->setValue(cfg.desktopWsPort);
+    selfNameEdit_->setText(QString::fromStdString(cfg.selfMemberName));
+    setComboByData(overlapCombo_, static_cast<int>(cfg.overlapPolicy));
+    tailHoldSpin_->setValue(cfg.desktopTailHoldMs);
+    lookaheadSpin_->setValue(cfg.desktopLookaheadMs);
+    setComboByData(channelsCombo_, cfg.outputChannels);
+    followDirCheck_->setChecked(cfg.followObsOutputDir);
+    customDirEdit_->setText(QString::fromStdString(cfg.customOutputDir));
+    customDirEdit_->setEnabled(!cfg.followObsOutputDir);
+    exportSrtCheck_->setChecked(cfg.exportSrt);
+    exportAudacityCheck_->setChecked(cfg.exportAudacityLabels);
+    exportJsonCheck_->setChecked(cfg.exportJsonTimeline);
+    writeChaptersCheck_->setChecked(cfg.writeObsChapters);
+
+    loadingSettings_ = false;
+}
+
+void OopzDockWidget::SaveSettingsFromControls() {
+    if (loadingSettings_ || !config_) return;
+
+    auto cfg = config_->Get();
+    const std::string oldProc = cfg.desktopProcessName;
+    const uint16_t oldPort = cfg.desktopWsPort;
+
+    cfg.captureMode = static_cast<CaptureMode>(modeCombo_->currentData().toInt());
+    cfg.audioFormat = static_cast<AudioFileFormat>(formatCombo_->currentData().toInt());
+    cfg.syncWithObsRecording = syncRecCheck_->isChecked();
+
+    const QString procText = processCombo_->currentText().trimmed();
+    if (!procText.isEmpty()) cfg.desktopProcessName = procText.toStdString();
+    cfg.desktopWsPort = static_cast<uint16_t>(portSpin_->value());
+    cfg.selfMemberName = selfNameEdit_->text().trimmed().toStdString();
+    cfg.overlapPolicy = static_cast<OverlapPolicy>(overlapCombo_->currentData().toInt());
+    cfg.desktopTailHoldMs = tailHoldSpin_->value();
+    cfg.desktopLookaheadMs = lookaheadSpin_->value();
+    cfg.outputChannels = channelsCombo_->currentData().toInt();
+    cfg.followObsOutputDir = followDirCheck_->isChecked();
+    customDirEdit_->setEnabled(!cfg.followObsOutputDir);
+    cfg.customOutputDir = customDirEdit_->text().trimmed().toStdString();
+    cfg.exportSrt = exportSrtCheck_->isChecked();
+    cfg.exportAudacityLabels = exportAudacityCheck_->isChecked();
+    cfg.exportJsonTimeline = exportJsonCheck_->isChecked();
+    cfg.writeObsChapters = writeChaptersCheck_->isChecked();
+
+    config_->Update(cfg, true);
+
+    if ((oldProc != cfg.desktopProcessName || oldPort != cfg.desktopWsPort) &&
+        actions_.onRestartDesktopCapture) {
+        actions_.onRestartDesktopCapture();
+    }
+}
+
+void OopzDockWidget::OnUiTick() {
+    if (!hub_) return;
+    hub_->DecayLevels();
+
+    const auto status = hub_->GetSystemStatus();
+    const auto members = hub_->GetMembers();
+
+    // Update top status badge
+    if (status.recording.active) {
+        statusDot_->setStyleSheet(QStringLiteral("background: #F43F5E; border-radius: 3px;"));
+        statusBadgeText_->setText(
+            QStringLiteral("录制 %1").arg(FormatDurationMs(status.recording.elapsedMs)));
+    } else if (status.mockActive) {
+        statusDot_->setStyleSheet(QStringLiteral("background: #38BDF8; border-radius: 3px;"));
+        statusBadgeText_->setText(QStringLiteral("模拟 · %1 人").arg(members.size()));
+    } else if (status.webBridgeConnected) {
+        statusDot_->setStyleSheet(QStringLiteral("background: #22C55E; border-radius: 3px;"));
+        statusBadgeText_->setText(QStringLiteral("网页版 · %1 人").arg(members.size()));
+    } else if (status.desktopWsConnected || status.desktopWasapiActive) {
+        statusDot_->setStyleSheet(QStringLiteral("background: #22C55E; border-radius: 3px;"));
+        statusBadgeText_->setText(QStringLiteral("桌面端 · %1 人").arg(members.size()));
+    } else {
+        statusDot_->setStyleSheet(QStringLiteral("background: #64748B; border-radius: 3px;"));
+        statusBadgeText_->setText(QStringLiteral("等待 OOPZ"));
+    }
+
+    // Update channel title (concise so it never clips next to quick pills)
+    if (status.mockActive) {
+        channelTitleLabel_->setText(QStringLiteral("模拟房间 · %1 轨").arg(members.size()));
+    } else if (status.webBridgeConnected) {
+        const QString ch = status.webChannelName.empty()
+                               ? QStringLiteral("网页版")
+                               : QString::fromStdString(status.webChannelName);
+        channelTitleLabel_->setText(QStringLiteral("%1 · %2 轨").arg(ch).arg(members.size()));
+    } else if (status.desktopWsConnected || status.desktopWasapiActive) {
+        const QString stateTxt = (status.desktopInVoice || status.desktopLocalInVoiceRoom)
+                                     ? QStringLiteral("语音中")
+                                     : QStringLiteral("桌面端");
+        channelTitleLabel_->setText(QStringLiteral("%1 · %2 轨").arg(stateTxt).arg(members.size()));
+    } else {
+        channelTitleLabel_->setText(QStringLiteral("语音频道 · 待连接"));
+    }
+
+    // Update conditional 1-line hint only when desktop OOPZ hasn't sent overlay member list yet
+    const bool needOverlayHint =
+        !status.mockActive && !status.webBridgeConnected &&
+        (status.desktopWasapiActive || status.desktopWsConnected) &&
+        status.desktopWsMessages == 0;
+    if (needOverlayHint) {
+        hintBanner_->setText(QStringLiteral(
+            "桌面端未收到成员列表：请在 OOPZ 设置开启「屏幕覆盖」识别队友，或点上方「网页版」"));
+        hintBanner_->show();
+    } else {
+        hintBanner_->hide();
+    }
+
+    // Update advanced action buttons text
+    if (manualRecBtn_) {
+        manualRecBtn_->setText(status.recording.active ? QStringLiteral("停止手动录轨")
+                                                       : QStringLiteral("手动开始录轨"));
+    }
+    if (mockToggleBtn_) {
+        mockToggleBtn_->setText(status.mockActive ? QStringLiteral("停止模拟测试")
+                                                  : QStringLiteral("模拟 4 人测试"));
+    }
+    if (openWebSettingsBtn_) {
+        const bool webRun = actions_.onIsWebAppRunning && actions_.onIsWebAppRunning();
+        openWebSettingsBtn_->setText(webRun ? QStringLiteral("OOPZ 网页版运行中")
+                                            : QStringLiteral("打开 OOPZ 网页版窗口"));
+    }
+
+    // Rebuild card list ONLY if member order/set changed (prevents layout jitter)
+    std::vector<std::string> nextOrder;
+    nextOrder.reserve(members.size());
+    for (const auto& m : members) nextOrder.push_back(m.id);
+
+    if (nextOrder != renderedMemberOrder_) {
+        // Remove cards for members who left
+        for (auto it = cardWidgets_.begin(); it != cardWidgets_.end();) {
+            if (std::find(nextOrder.begin(), nextOrder.end(), it->first) == nextOrder.end()) {
+                memberListLayout_->removeWidget(it->second);
+                it->second->deleteLater();
+                it = cardWidgets_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        // Remove stretch at the end temporarily
+        if (memberListLayout_->count() > 0) {
+            QLayoutItem* last = memberListLayout_->itemAt(memberListLayout_->count() - 1);
+            if (last && last->spacerItem()) {
+                memberListLayout_->takeAt(memberListLayout_->count() - 1);
+                delete last;
+            }
+        }
+
+        // Insert/reorder cards cleanly
+        for (size_t i = 0; i < nextOrder.size(); ++i) {
+            const std::string& id = nextOrder[i];
+            MemberCardWidget* card = nullptr;
+            auto it = cardWidgets_.find(id);
+            if (it == cardWidgets_.end()) {
+                card = new MemberCardWidget(id, avatarLoader_, memberListContainer_);
+                connect(card, &MemberCardWidget::MuteToggled, this,
+                        [this](const QString& mid, bool nextMuted) {
+                            if (hub_) hub_->SetMemberMuted(mid.toStdString(), nextMuted);
+                        });
+                cardWidgets_[id] = card;
+            } else {
+                card = it->second;
+                memberListLayout_->removeWidget(card);
+            }
+            memberListLayout_->insertWidget(static_cast<int>(i), card);
+        }
+
+        memberListLayout_->addStretch(1);
+        renderedMemberOrder_ = std::move(nextOrder);
+    }
+
+    // Update each card in-place (20Hz smooth VU + talking ring)
+    for (size_t i = 0; i < members.size(); ++i) {
+        const auto& m = members[i];
+        auto it = cardWidgets_.find(m.id);
+        if (it != cardWidgets_.end() && it->second) {
+            // OBS track number matches ObsAutoTrackSync (idx 0 -> Track 2, idx 1 -> Track 3, ..., capped at 6)
+            const int trackNum = std::min<int>(static_cast<int>(i) + 2, 6);
+            it->second->UpdateState(m, trackNum);
+        }
+    }
+}
+
+void OopzDockWidget::OnSyncTick() {
+    if (!obsReady_ || !autoSync_) return;
+    autoSync_->SyncTick();
+}
+
+} // namespace oopz

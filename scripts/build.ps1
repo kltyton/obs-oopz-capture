@@ -9,7 +9,6 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $BuildDir = Join-Path $Root "build"
 
-# Locate CMake (prefer PATH, fallback to Visual Studio bundled CMake)
 $cmake = (Get-Command cmake -ErrorAction SilentlyContinue).Source
 if (-not $cmake) {
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -33,7 +32,7 @@ if (-not $SkipTests) {
 }
 
 if ($Package) {
-    $DistRoot = Join-Path $Root "dist\obs-oopz-capture-v1.0.0-windows-x64"
+    $DistRoot = Join-Path $Root "dist\obs-oopz-capture-windows-x64"
     if (Test-Path $DistRoot) { Remove-Item -Recurse -Force $DistRoot }
 
     $PluginBin = Join-Path $DistRoot "obs-plugins\64bit"
@@ -46,15 +45,13 @@ if ($Package) {
     }
     Copy-Item $dllPath $PluginBin -Force
     Copy-Item (Join-Path $Root "data\*") $PluginData -Recurse -Force
-    Copy-Item (Join-Path $Root "browser-extension") (Join-Path $PluginData "browser-extension") -Recurse -Force
-    Copy-Item (Join-Path $Root "browser-extension") (Join-Path $DistRoot "browser-extension") -Recurse -Force
     Copy-Item (Join-Path $Root "scripts\install_to_obs.ps1"),
               (Join-Path $Root "scripts\install_to_obs.bat"),
               (Join-Path $Root "scripts\uninstall_from_obs.ps1"),
               (Join-Path $Root "scripts\uninstall_from_obs.bat") $DistRoot -Force
     Copy-Item (Join-Path $Root "README.md"), (Join-Path $Root "LICENSE"), (Join-Path $Root "NOTICE") $DistRoot -Force
 
-    $zipPath = Join-Path $Root "dist\obs-oopz-capture-v1.0.0-windows-x64.zip"
+    $zipPath = Join-Path $Root "dist\obs-oopz-capture-windows-x64.zip"
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
     Compress-Archive -Path "$DistRoot\*" -DestinationPath $zipPath
     Write-Host "Packaged Release ZIP: $zipPath"

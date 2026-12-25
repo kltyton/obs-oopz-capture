@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -17,10 +18,10 @@ namespace oopz {
 
 namespace {
 
+using Microsoft::WRL::ClassicCom;
 using Microsoft::WRL::FtmBase;
 using Microsoft::WRL::RuntimeClass;
 using Microsoft::WRL::RuntimeClassFlags;
-using Microsoft::WRL::ClassicCom;
 
 class LoopbackActivationHandler
     : public RuntimeClass<RuntimeClassFlags<ClassicCom>, FtmBase, IActivateAudioInterfaceCompletionHandler> {
@@ -68,12 +69,32 @@ std::string ToLowerAscii(std::string s) {
     return s;
 }
 
+// Works even if target process is elevated (admin) while OBS is non-admin.
 bool IsProcessAlive(uint32_t pid) {
-    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    if (!h) return false;
-    DWORD r = WaitForSingleObject(h, 0);
-    CloseHandle(h);
-    return r == WAIT_TIMEOUT;
+    if (pid == 0) return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (h) {
+        DWORD code = 0;
+        bool alive = GetExitCodeProcess(h, &code) && (code == STILL_ACTIVE);
+        CloseHandle(h);
+        return alive;
+    }
+    // Fallback to snapshot check when OpenProcess is denied
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    bool found = false;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == pid) {
+                found = true;
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
 }
 
 } // namespace
@@ -162,7 +183,7 @@ void WasapiProcessCapture::RunLoop() {
             pid = 0;
         }
         if (pid == 0) {
-            pid = FindProcessByName(cfg.desktopProcessName.empty() ? "Oopz.exe" : cfg.desktopProcessName);
+            pid = FindProcessByName(cfg.desktopProcessName.empty() ? "oopz.exe" : cfg.desktopProcessName);
         }
 
         if (pid == 0) {
@@ -206,7 +227,7 @@ bool WasapiProcessCapture::CapturePidUntilExit(uint32_t pid) {
         &asyncOp);
 
     if (FAILED(hr) || !asyncOp) {
-        hub_.SetDesktopWasapiStatus(false, 0, "WASAPI 进程环回激活失败 (需 Win10 19044+ / Win11)");
+        hub_.SetDesktopWasapiStatus(false, 0, "WASAPI 进程音频激活失败 (需 Win10 19044+ / Win11)");
         return false;
     }
 
@@ -218,28 +239,35 @@ bool WasapiProcessCapture::CapturePidUntilExit(uint32_t pid) {
         return false;
     }
 
-    WAVEFORMATEXTENSIBLE wf{};
-    wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-    wf.Format.nChannels = 2;
-    wf.Format.nSamplesPerSec = kDefaultSampleRate;
-    wf.Format.wBitsPerSample = 32;
-    wf.Format.nBlockAlign = 8;
-    wf.Format.nAvgBytesPerSec = kDefaultSampleRate * 8;
-    wf.Format.cbSize = 22;
-    wf.Samples.wValidBitsPerSample = 32;
-    wf.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
-    wf.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+    // Per Microsoft ApplicationLoopback sample: use standard WAVEFORMATEX + LOOPBACK | EVENTCALLBACK
+    // (Do NOT pass AUTOCONVERTPCM on VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK!)
+    bool isFloatFormat = true;
+    WAVEFORMATEX wfFloat{};
+    wfFloat.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+    wfFloat.nChannels = 2;
+    wfFloat.nSamplesPerSec = kDefaultSampleRate;
+    wfFloat.wBitsPerSample = 32;
+    wfFloat.nBlockAlign = 8;
+    wfFloat.nAvgBytesPerSec = kDefaultSampleRate * 8;
+    wfFloat.cbSize = 0;
 
     HANDLE sampleReadyEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    const REFERENCE_TIME bufDuration = 200000; // 20ms in 100ns units
-    hr = audioClient->Initialize(
-        AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
-            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-        bufDuration,
-        0,
-        reinterpret_cast<const WAVEFORMATEX*>(&wf),
-        nullptr);
+    const DWORD flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+    hr = audioClient->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &wfFloat, nullptr);
+
+    if (FAILED(hr)) {
+        // Fallback to 16-bit PCM 48kHz stereo
+        isFloatFormat = false;
+        WAVEFORMATEX wfPcm{};
+        wfPcm.wFormatTag = WAVE_FORMAT_PCM;
+        wfPcm.nChannels = 2;
+        wfPcm.nSamplesPerSec = kDefaultSampleRate;
+        wfPcm.wBitsPerSample = 16;
+        wfPcm.nBlockAlign = 4;
+        wfPcm.nAvgBytesPerSec = kDefaultSampleRate * 4;
+        wfPcm.cbSize = 0;
+        hr = audioClient->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &wfPcm, nullptr);
+    }
 
     if (FAILED(hr)) {
         CloseHandle(sampleReadyEvent);
@@ -270,27 +298,48 @@ bool WasapiProcessCapture::CapturePidUntilExit(uint32_t pid) {
     HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &mmcssTaskIdx);
     hub_.SetDesktopWasapiStatus(true, pid, "");
 
-    std::vector<float> silentBuf;
+    std::vector<float> convertBuf;
     uint64_t lastPidCheckNs = NowSteadyNs();
 
     while (running_.load() && !restartRequested_.load()) {
-        DWORD w = WaitForSingleObject(sampleReadyEvent, 100);
+        DWORD w = WaitForSingleObject(sampleReadyEvent, 50);
         if (w == WAIT_OBJECT_0 || w == WAIT_TIMEOUT) {
             UINT32 packetFrames = 0;
             while (SUCCEEDED(captureClient->GetNextPacketSize(&packetFrames)) && packetFrames > 0) {
                 BYTE* data = nullptr;
                 UINT32 frames = 0;
-                DWORD flags = 0;
-                hr = captureClient->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
+                DWORD bufFlags = 0;
+                hr = captureClient->GetBuffer(&data, &frames, &bufFlags, nullptr, nullptr);
                 if (FAILED(hr)) break;
 
-                if (frames > 0 && onAudio_) {
+                if (frames > 0) {
                     const uint64_t ts = NowSteadyNs();
-                    if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
-                        silentBuf.assign(static_cast<size_t>(frames) * 2, 0.0f);
-                        onAudio_(silentBuf.data(), frames, ts);
+                    const size_t totalSamples = static_cast<size_t>(frames) * 2;
+                    float peak = 0.0f;
+
+                    if ((bufFlags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
+                        convertBuf.assign(totalSamples, 0.0f);
+                    } else if (isFloatFormat) {
+                        const auto* fptr = reinterpret_cast<const float*>(data);
+                        convertBuf.assign(fptr, fptr + totalSamples);
+                        for (float s : convertBuf) {
+                            float a = std::fabs(s);
+                            if (a > peak) peak = a;
+                        }
                     } else {
-                        onAudio_(reinterpret_cast<const float*>(data), frames, ts);
+                        const auto* sptr = reinterpret_cast<const int16_t*>(data);
+                        convertBuf.resize(totalSamples);
+                        for (size_t i = 0; i < totalSamples; ++i) {
+                            float v = static_cast<float>(sptr[i]) / 32768.0f;
+                            convertBuf[i] = v;
+                            float a = std::fabs(v);
+                            if (a > peak) peak = a;
+                        }
+                    }
+
+                    hub_.ReportDesktopWasapiActivity(frames, peak);
+                    if (onAudio_) {
+                        onAudio_(convertBuf.data(), frames, ts);
                     }
                 }
                 captureClient->ReleaseBuffer(frames);

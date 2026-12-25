@@ -26,9 +26,34 @@ std::string ToLowerAscii(const std::string& s) {
 MemberAudioHub::MemberAudioHub(ConfigManager& configManager)
     : configManager_(configManager) {
     config_ = configManager_.Get();
+
+    // Unified self member ("__self__") for the user's own track
+    MemberInfo selfM;
+    selfM.id = kTrackIdSelf;
+    selfM.name = config_.selfMemberName.empty() ? "我" : config_.selfMemberName;
+    selfM.sourceKind = SourceKind::DesktopClient;
+    selfM.isSelf = true;
+    selfM.active = true;
+    selfM.assignedSlot = 0;
+    members_[kTrackIdSelf] = std::move(selfM);
+
     configManager_.AddChangeListener([this](const PluginConfig& cfg) {
         ApplyConfig(cfg);
     });
+}
+
+bool MemberAudioHub::IsSelfMatchLocked(const std::string& id, const std::string& name) const {
+    if (id == kTrackIdSelf) return true;
+    if (!config_.selfMemberId.empty() && id == config_.selfMemberId) return true;
+    if (!config_.selfMemberName.empty() && !name.empty() && name == config_.selfMemberName) return true;
+    if (!autoSelfUid_.empty() && id == autoSelfUid_) return true;
+    if (!autoSelfName_.empty() && !name.empty() && name == autoSelfName_) return true;
+    return false;
+}
+
+bool MemberAudioHub::IsSelfMember(const std::string& memberId, const std::string& memberName) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return IsSelfMatchLocked(memberId, memberName);
 }
 
 void MemberAudioHub::ApplyConfig(const PluginConfig& cfg) {
@@ -39,8 +64,14 @@ void MemberAudioHub::ApplyConfig(const PluginConfig& cfg) {
         m.gainDb = (git != config_.memberGainDb.end()) ? git->second : 0.0f;
         auto mit = config_.memberMuted.find(id);
         m.userMuted = (mit != config_.memberMuted.end()) ? mit->second : false;
-        m.isSelf = (!config_.selfMemberId.empty() && id == config_.selfMemberId) ||
-                   (!config_.selfMemberName.empty() && m.name == config_.selfMemberName);
+        if (id == kTrackIdSelf) {
+            m.isSelf = true;
+            if (!config_.selfMemberName.empty()) m.name = config_.selfMemberName;
+            else if (!autoSelfName_.empty()) m.name = autoSelfName_;
+            else m.name = "我";
+        } else {
+            m.isSelf = IsSelfMatchLocked(id, m.name);
+        }
     }
     RecomputeSlotsLocked();
 }
@@ -103,6 +134,12 @@ bool MemberAudioHub::IsSourceAllowed(SourceKind kind) const {
     return eff == kind;
 }
 
+void MemberAudioHub::SetWebAppStatus(bool launched, const std::string& lastError) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    status_.webAppLaunched = launched;
+    status_.webLastError = lastError;
+}
+
 void MemberAudioHub::SetWebBridgeStatus(bool connected, bool inVoice,
                                         const std::string& channelName, int trackCount) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -123,12 +160,18 @@ void MemberAudioHub::SetWebBridgeStatus(bool connected, bool inVoice,
     }
 }
 
-void MemberAudioHub::SetDesktopWsStatus(bool connected, bool inVoice, const std::string& lastError) {
+void MemberAudioHub::SetDesktopWsStatus(bool connected, bool inVoice,
+                                        const std::string& lastError, bool incrementMsgCount) {
     std::lock_guard<std::mutex> lock(mutex_);
     status_.desktopWsConnected = connected;
     status_.desktopInVoice = inVoice;
+    if (incrementMsgCount) {
+        status_.desktopWsMessages += 1;
+    }
     if (!lastError.empty() || !connected) {
         status_.desktopLastError = lastError;
+    } else if (incrementMsgCount) {
+        status_.desktopLastError.clear();
     }
     if (!connected) {
         for (auto& [id, m] : members_) {
@@ -141,13 +184,64 @@ void MemberAudioHub::SetDesktopWsStatus(bool connected, bool inVoice, const std:
     }
 }
 
+void MemberAudioHub::SetDesktopLocalVoiceState(bool inVoiceRoom) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    status_.desktopLocalInVoiceRoom = inVoiceRoom;
+}
+
+void MemberAudioHub::SetAutoDetectedSelfProfile(const std::string& uid, const std::string& name,
+                                                const std::string& avatarUrl,
+                                                const std::string& localAvatarPath) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!uid.empty()) autoSelfUid_ = uid;
+    if (!name.empty()) {
+        autoSelfName_ = name;
+        status_.selfDetectedName = name;
+    }
+
+    auto& sm = members_[kTrackIdSelf];
+    sm.id = kTrackIdSelf;
+    sm.isSelf = true;
+    sm.active = true;
+    if (config_.selfMemberName.empty() && !autoSelfName_.empty()) {
+        sm.name = autoSelfName_;
+    }
+    if (!avatarUrl.empty()) sm.avatarUrl = avatarUrl;
+    if (!localAvatarPath.empty()) sm.localAvatarPath = localAvatarPath;
+
+    // Deduplicate if a remote entry already existed before self profile was detected
+    bool removedAny = false;
+    for (auto it = members_.begin(); it != members_.end();) {
+        if (it->first != kTrackIdSelf && IsSelfMatchLocked(it->first, it->second.name)) {
+            if (sm.avatarUrl.empty() && !it->second.avatarUrl.empty()) sm.avatarUrl = it->second.avatarUrl;
+            if (sm.localAvatarPath.empty() && !it->second.localAvatarPath.empty()) sm.localAvatarPath = it->second.localAvatarPath;
+            it = members_.erase(it);
+            removedAny = true;
+        } else {
+            ++it;
+        }
+    }
+    if (removedAny) {
+        RecomputeSlotsLocked();
+    }
+}
+
 void MemberAudioHub::SetDesktopWasapiStatus(bool active, uint32_t pid, const std::string& lastError) {
     std::lock_guard<std::mutex> lock(mutex_);
     status_.desktopWasapiActive = active;
     status_.desktopCapturedPid = pid;
+    if (!active) {
+        status_.desktopWasapiPeak = 0.0f;
+    }
     if (!lastError.empty()) {
         status_.desktopLastError = lastError;
     }
+}
+
+void MemberAudioHub::ReportDesktopWasapiActivity(uint32_t frames, float peak) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    status_.desktopWasapiFrames += frames;
+    status_.desktopWasapiPeak = std::max(peak, status_.desktopWasapiPeak * 0.85f);
 }
 
 void MemberAudioHub::SetMockActive(bool active) {
@@ -179,6 +273,13 @@ void MemberAudioHub::UpsertWebTracks(const std::vector<MemberInfo>& members,
     std::set<std::string> seen;
     for (const auto& incoming : members) {
         if (incoming.id.empty()) continue;
+        if (incoming.isSelf || IsSelfMatchLocked(incoming.id, incoming.name)) {
+            auto& sm = members_[kTrackIdSelf];
+            if (config_.selfMemberName.empty() && !incoming.name.empty()) sm.name = incoming.name;
+            if (!incoming.avatarUrl.empty()) sm.avatarUrl = incoming.avatarUrl;
+            sm.muted = incoming.muted;
+            continue;
+        }
         seen.insert(incoming.id);
         auto& m = members_[incoming.id];
         m.id = incoming.id;
@@ -232,6 +333,15 @@ void MemberAudioHub::UpsertDesktopMembers(const std::vector<MemberInfo>& members
                 }
             }
             if (enriched) continue;
+        }
+
+        if (incoming.isSelf || IsSelfMatchLocked(incoming.id, incoming.name)) {
+            auto& sm = members_[kTrackIdSelf];
+            if (config_.selfMemberName.empty() && !incoming.name.empty()) sm.name = incoming.name;
+            if (!incoming.avatarUrl.empty()) sm.avatarUrl = incoming.avatarUrl;
+            if (!incoming.localAvatarPath.empty()) sm.localAvatarPath = incoming.localAvatarPath;
+            sm.muted = incoming.muted;
+            continue;
         }
 
         auto& m = members_[incoming.id];
@@ -335,14 +445,111 @@ void MemberAudioHub::ConvertAndResampleTo48kStereo(const float* in, uint32_t inF
     }
 }
 
+void MemberAudioHub::PushUnifiedSelfStereo(const float* stereoInterleaved,
+                                           uint32_t frameCount,
+                                           uint64_t timestampNs,
+                                           SourceKind kind) {
+    if (!stereoInterleaved || frameCount == 0) return;
+
+    float gain = 1.0f;
+    bool muted = false;
+    std::string displayName = "我";
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto& m = members_[kTrackIdSelf];
+        m.id = kTrackIdSelf;
+        m.isSelf = true;
+        m.active = true;
+        m.sourceKind = kind;
+        if (m.name.empty()) m.name = autoSelfName_.empty() ? "我" : autoSelfName_;
+        displayName = m.name;
+        gain = DbToLinear(m.gainDb);
+        muted = m.userMuted;
+        m.lastAudioNs = timestampNs;
+        m.lastSeenNs = timestampNs;
+
+        double sumSq = 0.0;
+        float peak = 0.0f;
+        const size_t total = static_cast<size_t>(frameCount) * 2;
+        for (size_t i = 0; i < total; ++i) {
+            const float v = std::fabs(stereoInterleaved[i]) * (muted ? 0.0f : gain);
+            if (v > peak) peak = v;
+            sumSq += static_cast<double>(v) * static_cast<double>(v);
+        }
+        const float rms = static_cast<float>(std::sqrt(sumSq / static_cast<double>(total)));
+        m.rmsLevel = std::max(rms, m.rmsLevel * 0.65f);
+        m.peakLevel = std::max(peak, m.peakLevel * 0.70f);
+        m.talking = (rms > 0.012f) && !muted;
+    }
+
+    thread_local std::vector<float> scaled;
+    const float* payload = stereoInterleaved;
+    if (muted || std::fabs(gain - 1.0f) > 1e-4f) {
+        const size_t total = static_cast<size_t>(frameCount) * 2;
+        scaled.resize(total);
+        if (muted) {
+            std::fill(scaled.begin(), scaled.end(), 0.0f);
+        } else {
+            for (size_t i = 0; i < total; ++i) {
+                scaled[i] = std::clamp(stereoInterleaved[i] * gain, -1.0f, 1.0f);
+            }
+        }
+        payload = scaled.data();
+    }
+
+    StereoAudioChunk chunk;
+    chunk.trackId = kTrackIdSelf;
+    chunk.trackName = displayName + "_我";
+    chunk.assignedSlot = 0;
+    chunk.sourceKind = kind;
+    chunk.stereoInterleaved = payload;
+    chunk.frameCount = frameCount;
+    chunk.timestampNs = timestampNs;
+    DispatchToSinks(chunk);
+}
+
+void MemberAudioHub::PushSelfMicAudio48kStereo(const float* stereoInterleaved,
+                                               uint32_t frameCount,
+                                               uint64_t timestampNs) {
+    if (!stereoInterleaved || frameCount == 0) return;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // If OOPZ Web is actively delivering the user's own mic track, prefer it (unified, zero double-audio)
+        if (lastWebSelfAudioNs_ > 0 && timestampNs >= lastWebSelfAudioNs_ &&
+            (timestampNs - lastWebSelfAudioNs_) < 500'000'000ull) {
+            return;
+        }
+    }
+    PushUnifiedSelfStereo(stereoInterleaved, frameCount, timestampNs, SourceKind::DesktopClient);
+}
+
 void MemberAudioHub::PushWebAudioFrame(uint16_t webSlot, const float* samples, uint32_t frameCount,
                                        uint32_t sampleRate, uint16_t channels, uint64_t timestampNs) {
     if (!IsSourceAllowed(SourceKind::WebBridge)) return;
+
+    thread_local std::vector<float> stereoBuf;
+    ConvertAndResampleTo48kStereo(samples, frameCount, sampleRate, channels, stereoBuf);
+    if (stereoBuf.empty()) return;
+
+    // Reserved slot 0 = OOPZ Web local self microphone track
+    if (webSlot == 0) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            status_.webAudioPackets += 1;
+            lastWebSelfAudioNs_ = timestampNs;
+            status_.webSelfAudioActive = true;
+        }
+        PushUnifiedSelfStereo(stereoBuf.data(), static_cast<uint32_t>(stereoBuf.size() / 2),
+                              timestampNs, SourceKind::WebBridge);
+        return;
+    }
 
     std::string memberId;
     std::string fallbackName = "WebUser-" + std::to_string(webSlot);
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        status_.webAudioPackets += 1;
         auto it = webSlotMap_.find(webSlot);
         if (it != webSlotMap_.end() && !it->second.empty()) {
             memberId = it->second;
@@ -351,10 +558,6 @@ void MemberAudioHub::PushWebAudioFrame(uint16_t webSlot, const float* samples, u
             webSlotMap_[webSlot] = memberId;
         }
     }
-
-    thread_local std::vector<float> stereoBuf;
-    ConvertAndResampleTo48kStereo(samples, frameCount, sampleRate, channels, stereoBuf);
-    if (stereoBuf.empty()) return;
 
     PushMemberAudio48kStereo(memberId, fallbackName, SourceKind::WebBridge,
                              stereoBuf.data(), static_cast<uint32_t>(stereoBuf.size() / 2),
@@ -733,6 +936,9 @@ std::vector<MemberInfo> MemberAudioHub::GetMembers() const {
         if (m.active) list.push_back(m);
     }
     std::sort(list.begin(), list.end(), [](const MemberInfo& a, const MemberInfo& b) {
+        if ((a.id == kTrackIdSelf) != (b.id == kTrackIdSelf)) {
+            return a.id == kTrackIdSelf;
+        }
         if (a.assignedSlot != b.assignedSlot) {
             if (a.assignedSlot == 0) return false;
             if (b.assignedSlot == 0) return true;
@@ -782,13 +988,18 @@ std::string MemberAudioHub::ResolveMemberIdForKey(const std::string& key) const 
 void MemberAudioHub::DecayLevels() {
     const uint64_t now = NowSteadyNs();
     std::lock_guard<std::mutex> lock(mutex_);
+    if (lastWebSelfAudioNs_ > 0 && now >= lastWebSelfAudioNs_ &&
+        (now - lastWebSelfAudioNs_) > 600'000'000ull) {
+        status_.webSelfAudioActive = false;
+    }
     for (auto& [id, m] : members_) {
         if (now - m.lastAudioNs > 100'000'000ull) {
             m.rmsLevel *= 0.72f;
             m.peakLevel *= 0.72f;
             if (m.rmsLevel < 0.001f) m.rmsLevel = 0.0f;
             if (m.peakLevel < 0.001f) m.peakLevel = 0.0f;
-            if (m.sourceKind == SourceKind::WebBridge && m.talking && (now - m.lastAudioNs > 350'000'000ull)) {
+            if ((id == kTrackIdSelf || m.sourceKind == SourceKind::WebBridge) &&
+                m.talking && (now - m.lastAudioNs > 350'000'000ull)) {
                 m.talking = false;
             }
         }

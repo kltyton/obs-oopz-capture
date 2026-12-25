@@ -128,8 +128,9 @@ int main() {
 
         ASSERT_TRUE(rec.StopSession());
         ASSERT_TRUE(std::filesystem::exists(sessDir / "00_full_mix.flac"));
-        ASSERT_TRUE(std::filesystem::exists(sessDir / "01_Alice.flac"));
-        ASSERT_TRUE(std::filesystem::exists(sessDir / "02_Bob.flac"));
+        ASSERT_TRUE(std::filesystem::exists(sessDir / Utf8ToPath("01_我_我.flac")));
+        ASSERT_TRUE(std::filesystem::exists(sessDir / "02_Alice.flac"));
+        ASSERT_TRUE(std::filesystem::exists(sessDir / "03_Bob.flac"));
         ASSERT_TRUE(std::filesystem::exists(sessDir / "session_manifest.json"));
     }
 

@@ -21,9 +21,20 @@ int main() {
     MemberAudioHub hub(cfgMgr);
     hub.SetWebBridgeStatus(true, true, "8人开黑房", 8);
 
-    // Register 8 members simultaneously (testing > 4 person room compatibility)
+    // Auto-detected self profile deduplicates self out of remote list and updates __self__
+    hub.SetAutoDetectedSelfProfile("uid_self", "kltyton", "https://usercdn.oopz.cn/avatar.png");
+
+    // Register 8 remote members + 1 duplicate self entry simultaneously
     std::vector<MemberInfo> members;
     std::map<uint16_t, std::string> webSlots;
+    {
+        MemberInfo selfDup;
+        selfDup.id = "uid_self";
+        selfDup.name = "kltyton";
+        selfDup.sourceKind = SourceKind::WebBridge;
+        selfDup.active = true;
+        members.push_back(selfDup);
+    }
     for (int i = 1; i <= 8; ++i) {
         MemberInfo m;
         m.id = "uid_" + std::to_string(i);
@@ -36,7 +47,28 @@ int main() {
     hub.UpsertWebTracks(members, webSlots);
 
     auto activeMembers = hub.GetMembers();
-    ASSERT_TRUE(activeMembers.size() == 8);
+    // 1 unified self track (always sorted first) + 8 remote members = 9
+    ASSERT_TRUE(activeMembers.size() == 9);
+    ASSERT_TRUE(activeMembers[0].id == kTrackIdSelf);
+    ASSERT_TRUE(activeMembers[0].name == "kltyton");
+    ASSERT_TRUE(activeMembers[0].avatarUrl == "https://usercdn.oopz.cn/avatar.png");
+
+    // Verify unified web self audio (slot 0) takes priority cleanly over WASAPI mic
+    int selfFramesWeb = 0;
+    int selfFramesDesk = 0;
+    hub.AddAudioSink([&](const StereoAudioChunk& chunk) {
+        if (chunk.trackId == kTrackIdSelf) {
+            if (chunk.sourceKind == SourceKind::WebBridge) selfFramesWeb += static_cast<int>(chunk.frameCount);
+            if (chunk.sourceKind == SourceKind::DesktopClient) selfFramesDesk += static_cast<int>(chunk.frameCount);
+        }
+    });
+    std::vector<float> mono(kFrameBlockSamples, 0.15f);
+    std::vector<float> stereo(kFrameBlockSamples * 2, 0.15f);
+    const uint64_t ts = NowSteadyNs();
+    hub.PushWebAudioFrame(0, mono.data(), kFrameBlockSamples, kDefaultSampleRate, 1, ts);
+    hub.PushSelfMicAudio48kStereo(stereo.data(), kFrameBlockSamples, ts + 10'000'000ull);
+    ASSERT_TRUE(selfFramesWeb == static_cast<int>(kFrameBlockSamples));
+    ASSERT_TRUE(selfFramesDesk == 0);
 
     // Remembered binding: pin uid_7 to Slot 1
     hub.BindSlot(1, "uid_7", true);

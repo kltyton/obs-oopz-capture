@@ -1,8 +1,9 @@
-﻿# Install or Uninstall OBS-OOPZ-Capture into OBS Studio (PowerShell 5.1+ Compatible)
+﻿# Install or Uninstall OBS-OOPZ-Capture into OBS Studio (PowerShell 5.1+ Compatible, Multi-OBS selector)
 param(
     [string]$ObsInstallDir = "",
     [string]$BuildConfig = "Release",
     [switch]$UseProgramData,
+    [switch]$AllDetected,
     [switch]$Uninstall,
     [switch]$RemoveConfig,
     [switch]$NonInteractive
@@ -29,11 +30,29 @@ function Find-ObsInstallDirs {
     $found = New-Object System.Collections.Generic.List[string]
     $candidates = New-Object System.Collections.Generic.List[string]
 
+    # Registry OBS Studio install path
+    foreach ($regPath in @(
+        "HKLM:\SOFTWARE\OBS Studio",
+        "HKLM:\SOFTWARE\WOW6432Node\OBS Studio",
+        "HKCU:\SOFTWARE\OBS Studio"
+    )) {
+        try {
+            $item = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue
+            if ($item -and $item.'(default)') { $candidates.Add([string]$item.'(default)') }
+        } catch {}
+    }
+
     foreach ($p in @(
         "C:\Program Files\obs-studio",
         "D:\Program Files\obs-studio",
         "E:\Program Files\obs-studio",
         "F:\Program Files\obs-studio",
+        "G:\Program Files\obs-studio",
+        "H:\Program Files\obs-studio",
+        "C:\obs-studio",
+        "D:\obs-studio",
+        "E:\obs-studio",
+        "F:\obs-studio",
         "C:\Program Files (x86)\Steam\steamapps\common\OBS Studio",
         "C:\Steam\steamapps\common\OBS Studio",
         "D:\Steam\steamapps\common\OBS Studio",
@@ -44,6 +63,7 @@ function Find-ObsInstallDirs {
         "F:\SteamLibrary\steamapps\common\OBS Studio",
         "G:\Steam\steamapps\common\OBS Studio",
         "G:\SteamLibrary\steamapps\common\OBS Studio",
+        "H:\Steam\steamapps\common\OBS Studio",
         "H:\SteamLibrary\steamapps\common\OBS Studio"
     )) {
         $candidates.Add($p)
@@ -56,8 +76,7 @@ function Find-ObsInstallDirs {
             $candidates.Add((Combine-Path $steamBase "steamapps\common\OBS Studio"))
             $vdf = Combine-Path $steamBase "steamapps\libraryfolders.vdf"
             if (Safe-FileExists $vdf) {
-                $lines = [System.IO.File]::ReadAllLines($vdf)
-                foreach ($line in $lines) {
+                foreach ($line in [System.IO.File]::ReadAllLines($vdf)) {
                     if ($line -match '"path"\s+"([^"]+)"') {
                         $lib = $Matches[1] -replace '\\\\', '\'
                         $candidates.Add((Combine-Path $lib "steamapps\common\OBS Studio"))
@@ -65,22 +84,33 @@ function Find-ObsInstallDirs {
                 }
             }
         }
-    } catch {
-        # Ignore registry/Steam discovery errors
-    }
+    } catch {}
 
     $seen = @{}
     foreach ($c in $candidates) {
         if ([string]::IsNullOrWhiteSpace($c)) { continue }
-        $key = $c.ToLowerInvariant()
+        $clean = $c.Trim('"').Trim().TrimEnd('\')
+        $key = $clean.ToLowerInvariant()
         if ($seen.ContainsKey($key)) { continue }
         $seen[$key] = $true
-        $obsExe = Combine-Path $c "bin\64bit\obs64.exe"
-        if (Safe-FileExists $obsExe) {
-            $found.Add($c)
+        if (Safe-FileExists (Combine-Path $clean "bin\64bit\obs64.exe")) {
+            $found.Add($clean)
         }
     }
     return ,$found.ToArray()
+}
+
+function Install-IntoTarget([string]$SrcDll, [string]$SrcData, [string]$BinDir, [string]$DataDir) {
+    [System.IO.Directory]::CreateDirectory($BinDir) | Out-Null
+    [System.IO.Directory]::CreateDirectory($DataDir) | Out-Null
+    Copy-Item -LiteralPath $SrcDll -Destination (Combine-Path $BinDir "obs-oopz-capture.dll") -Force
+    if (Safe-DirExists $SrcData) {
+        Get-ChildItem -LiteralPath $SrcData | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $DataDir -Recurse -Force
+        }
+    }
+    Write-Host "  [OK] DLL : $(Combine-Path $BinDir 'obs-oopz-capture.dll')" -ForegroundColor Green
+    Write-Host "  [OK] Data: $DataDir" -ForegroundColor Green
 }
 
 try {
@@ -93,64 +123,11 @@ try {
 
     $obsProc = Get-Process -Name "obs64","obs32" -ErrorAction SilentlyContinue
     if ($obsProc) {
-        Write-Warning "Detected OBS Studio is currently running (PID: $($obsProc.Id -join ', '))."
-        Write-Warning "Please close OBS Studio first so obs-oopz-capture.dll is not locked."
+        Write-Warning "Detected OBS Studio running (PID: $($obsProc.Id -join ', ')). Please close OBS first."
         if (-not $NonInteractive) {
             $ans = Read-Host "Press Enter after closing OBS to continue, or type Q to cancel"
             if ($ans -match '^[qQ]$') { exit 1 }
         }
-    }
-
-    if ($UseProgramData) {
-        $TargetRoot = Combine-Path $env:ProgramData "obs-studio\plugins\obs-oopz-capture"
-        $BinDir = Combine-Path $TargetRoot "bin\64bit"
-        $DataDir = Combine-Path $TargetRoot "data"
-    } else {
-        if ([string]::IsNullOrWhiteSpace($ObsInstallDir)) {
-            $detected = @(Find-ObsInstallDirs)
-            if ($detected.Count -ge 1) {
-                $ObsInstallDir = [string]$detected[0]
-            }
-        }
-        if ([string]::IsNullOrWhiteSpace($ObsInstallDir) -or -not (Safe-FileExists (Combine-Path $ObsInstallDir "bin\64bit\obs64.exe"))) {
-            if (-not $NonInteractive) {
-                Write-Host "Auto-detection did not find OBS Studio."
-                $manual = Read-Host "Enter OBS Studio install folder (e.g. C:\Program Files\obs-studio) or press Enter to install into ProgramData"
-                if ([string]::IsNullOrWhiteSpace($manual)) {
-                    $UseProgramData = $true
-                    $TargetRoot = Combine-Path $env:ProgramData "obs-studio\plugins\obs-oopz-capture"
-                    $BinDir = Combine-Path $TargetRoot "bin\64bit"
-                    $DataDir = Combine-Path $TargetRoot "data"
-                } else {
-                    $ObsInstallDir = $manual.Trim('"').Trim()
-                }
-            } else {
-                $UseProgramData = $true
-                $TargetRoot = Combine-Path $env:ProgramData "obs-studio\plugins\obs-oopz-capture"
-                $BinDir = Combine-Path $TargetRoot "bin\64bit"
-                $DataDir = Combine-Path $TargetRoot "data"
-            }
-        }
-        if (-not $UseProgramData) {
-            $BinDir = Combine-Path $ObsInstallDir "obs-plugins\64bit"
-            $DataDir = Combine-Path $ObsInstallDir "data\obs-plugins\obs-oopz-capture"
-        }
-    }
-
-    if ($Uninstall) {
-        if ($UseProgramData) {
-            if (Safe-DirExists $TargetRoot) { Remove-Item -LiteralPath $TargetRoot -Recurse -Force }
-        } else {
-            $dll = Combine-Path $BinDir "obs-oopz-capture.dll"
-            if (Safe-FileExists $dll) { Remove-Item -LiteralPath $dll -Force }
-            if (Safe-DirExists $DataDir) { Remove-Item -LiteralPath $DataDir -Recurse -Force }
-        }
-        if ($RemoveConfig) {
-            $cfgDir = Combine-Path $env:APPDATA "obs-studio\plugin_config\obs-oopz-capture"
-            if (Safe-DirExists $cfgDir) { Remove-Item -LiteralPath $cfgDir -Recurse -Force }
-        }
-        Write-Host "Uninstalled obs-oopz-capture successfully."
-        exit 0
     }
 
     $dllCandidates = @(
@@ -162,43 +139,100 @@ try {
     foreach ($cand in $dllCandidates) {
         if (Safe-FileExists $cand) { $SrcDll = $cand; break }
     }
-    if (-not $SrcDll) {
+    if (-not $SrcDll -and -not $Uninstall) {
         throw "obs-oopz-capture.dll not found. Please extract the full ZIP archive before running."
     }
 
-    [System.IO.Directory]::CreateDirectory($BinDir) | Out-Null
-    [System.IO.Directory]::CreateDirectory($DataDir) | Out-Null
-    Copy-Item -LiteralPath $SrcDll -Destination (Combine-Path $BinDir "obs-oopz-capture.dll") -Force
-
-    $srcData = if (Safe-DirExists (Combine-Path $Root "data\obs-plugins\obs-oopz-capture")) {
+    $SrcData = if (Safe-DirExists (Combine-Path $Root "data\obs-plugins\obs-oopz-capture")) {
         Combine-Path $Root "data\obs-plugins\obs-oopz-capture"
     } else {
         Combine-Path $Root "data"
     }
-    if (Safe-DirExists $srcData) {
-        Get-ChildItem -LiteralPath $srcData | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination $DataDir -Recurse -Force
+
+    $targets = New-Object System.Collections.Generic.List[hashtable]
+
+    if ($UseProgramData) {
+        $pRoot = Combine-Path $env:ProgramData "obs-studio\plugins\obs-oopz-capture"
+        $targets.Add(@{ Bin = (Combine-Path $pRoot "bin\64bit"); Data = (Combine-Path $pRoot "data") })
+    } elseif (-not [string]::IsNullOrWhiteSpace($ObsInstallDir)) {
+        $d = $ObsInstallDir.Trim('"').Trim().TrimEnd('\')
+        $targets.Add(@{ Bin = (Combine-Path $d "obs-plugins\64bit"); Data = (Combine-Path $d "data\obs-plugins\obs-oopz-capture") })
+    } else {
+        $detected = @(Find-ObsInstallDirs)
+        if ($NonInteractive) {
+            if ($detected.Count -gt 0) {
+                $useList = if ($AllDetected) { $detected } else { @($detected[0]) }
+                foreach ($d in $useList) {
+                    $targets.Add(@{ Bin = (Combine-Path $d "obs-plugins\64bit"); Data = (Combine-Path $d "data\obs-plugins\obs-oopz-capture") })
+                }
+            } else {
+                $pRoot = Combine-Path $env:ProgramData "obs-studio\plugins\obs-oopz-capture"
+                $targets.Add(@{ Bin = (Combine-Path $pRoot "bin\64bit"); Data = (Combine-Path $pRoot "data") })
+            }
+        } else {
+            Write-Host "Detected OBS Studio installations:"
+            for ($i = 0; $i -lt $detected.Count; $i++) {
+                Write-Host "  [$($i + 1)] $($detected[$i])"
+            }
+            if ($detected.Count -gt 1) {
+                Write-Host "  [A] Install into ALL detected OBS installations above"
+            }
+            Write-Host "  [G] Global ProgramData folder ($env:ProgramData\obs-studio\plugins)"
+            Write-Host "  [M] Enter / drag custom OBS folder manually"
+            Write-Host ""
+            $defaultPrompt = if ($detected.Count -ge 1) { "Select option (default 1)" } else { "Select option (G or M, default G)" }
+            $choice = (Read-Host $defaultPrompt).Trim()
+            if ([string]::IsNullOrWhiteSpace($choice)) {
+                $choice = if ($detected.Count -ge 1) { "1" } else { "G" }
+            }
+
+            if ($choice -match '^[aA]$' -and $detected.Count -gt 0) {
+                foreach ($d in $detected) {
+                    $targets.Add(@{ Bin = (Combine-Path $d "obs-plugins\64bit"); Data = (Combine-Path $d "data\obs-plugins\obs-oopz-capture") })
+                }
+            } elseif ($choice -match '^[gG]$') {
+                $pRoot = Combine-Path $env:ProgramData "obs-studio\plugins\obs-oopz-capture"
+                $targets.Add(@{ Bin = (Combine-Path $pRoot "bin\64bit"); Data = (Combine-Path $pRoot "data") })
+            } elseif ($choice -match '^[mM]$') {
+                $manual = (Read-Host "Drag or enter OBS Studio folder").Trim('"').Trim().TrimEnd('\')
+                if (-not (Safe-FileExists (Combine-Path $manual "bin\64bit\obs64.exe"))) {
+                    throw "bin\64bit\obs64.exe not found in: $manual"
+                }
+                $targets.Add(@{ Bin = (Combine-Path $manual "obs-plugins\64bit"); Data = (Combine-Path $manual "data\obs-plugins\obs-oopz-capture") })
+            } elseif ($choice -match '^\d+$') {
+                $idx = [int]$choice - 1
+                if ($idx -lt 0 -or $idx -ge $detected.Count) { throw "Invalid selection: $choice" }
+                $d = $detected[$idx]
+                $targets.Add(@{ Bin = (Combine-Path $d "obs-plugins\64bit"); Data = (Combine-Path $d "data\obs-plugins\obs-oopz-capture") })
+            } else {
+                throw "Invalid selection: $choice"
+            }
         }
     }
 
-    $extSrc = Combine-Path $Root "browser-extension"
-    if (Safe-DirExists $extSrc) {
-        Copy-Item -LiteralPath $extSrc -Destination $DataDir -Recurse -Force
+    if ($Uninstall) {
+        foreach ($t in $targets) {
+            $dll = Combine-Path $t.Bin "obs-oopz-capture.dll"
+            if (Safe-FileExists $dll) { Remove-Item -LiteralPath $dll -Force }
+            if (Safe-DirExists $t.Data) { Remove-Item -LiteralPath $t.Data -Recurse -Force }
+        }
+        if ($RemoveConfig) {
+            $cfgDir = Combine-Path $env:APPDATA "obs-studio\plugin_config\obs-oopz-capture"
+            if (Safe-DirExists $cfgDir) { Remove-Item -LiteralPath $cfgDir -Recurse -Force }
+        }
+        Write-Host "Uninstalled successfully."
+        exit 0
     }
 
     Write-Host ""
-    Write-Host "==========================================================" -ForegroundColor Green
-    Write-Host "  OBS-OOPZ-Capture installed successfully!" -ForegroundColor Green
-    Write-Host "==========================================================" -ForegroundColor Green
-    Write-Host "  DLL : $(Combine-Path $BinDir 'obs-oopz-capture.dll')"
-    Write-Host "  Data: $DataDir"
+    foreach ($t in $targets) {
+        Install-IntoTarget -SrcDll $SrcDll -SrcData $SrcData -BinDir $t.Bin -DataDir $t.Data
+    }
     Write-Host ""
-    Write-Host "Next step: Launch OBS Studio -> Tools -> OOPZ Multi-Track Capture Control Panel"
+    Write-Host "Installation complete. Open OBS Studio to see the OOPZ Voice Tracks dock (or Tools -> OOPZ Voice Tracks Panel)." -ForegroundColor Green
 } catch {
     Write-Host ""
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
-    if (-not $NonInteractive) {
-        Read-Host "Press Enter to exit"
-    }
+    if (-not $NonInteractive) { Read-Host "Press Enter to exit" }
     exit 1
 }

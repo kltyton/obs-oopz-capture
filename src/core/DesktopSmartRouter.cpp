@@ -26,7 +26,7 @@ void DesktopSmartRouter::OnMembersUpdated(const std::vector<MemberInfo>& members
         auto& st = speakers_[m.id];
         st.id = m.id;
         st.name = m.name;
-        st.isSelf = m.isSelf ||
+        st.isSelf = m.isSelf || hub_.IsSelfMember(m.id, m.name) ||
                     (!cfg.selfMemberId.empty() && m.id == cfg.selfMemberId) ||
                     (!cfg.selfMemberName.empty() && m.name == cfg.selfMemberName);
 

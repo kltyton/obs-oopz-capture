@@ -112,7 +112,7 @@ bool MultiTrackRecorder::StartSession(bool triggeredByObs, const std::filesystem
         }
         if (cfg.recordPerMemberFiles) {
             for (const auto& m : hub_.GetMembers()) {
-                if (!m.isSelf) {
+                if (m.id == kTrackIdSelf || !m.isSelf) {
                     EnsureTrackLocked(m.id, m.name);
                 }
             }
@@ -238,11 +238,14 @@ MultiTrackRecorder::TrackRecorderState* MultiTrackRecorder::EnsureTrackLocked(
     std::string prefix;
     if (trackId == kTrackIdFullMix) {
         prefix = "00_full_mix";
+    } else if (trackId == kTrackIdSelf) {
+        prefix = "01_" + SanitizeFileName(displayName.empty() ? "我" : displayName) + "_我";
     } else if (trackId == kTrackIdOverlap) {
         prefix = "90_overlap_mix";
     } else if (trackId == kTrackIdUnassigned) {
         prefix = "99_unassigned";
     } else {
+        if (nextMemberTrackNumber_ < 2) nextMemberTrackNumber_ = 2;
         char num[16];
         std::snprintf(num, sizeof(num), "%02d_", nextMemberTrackNumber_++);
         prefix = std::string(num) + SanitizeFileName(displayName.empty() ? trackId : displayName);
@@ -409,7 +412,7 @@ void MultiTrackRecorder::WriteManifest(const std::filesystem::path& dir,
                                        const std::vector<std::string>& files) const {
     nlohmann::json j = {
         {"plugin", "obs-oopz-capture"},
-        {"version", "1.0.0"},
+        {"version", "1.1.0"},
         {"sampleRate", kDefaultSampleRate},
         {"totalFrames", totalFrames},
         {"durationMs", (totalFrames * 1000ull) / kDefaultSampleRate},

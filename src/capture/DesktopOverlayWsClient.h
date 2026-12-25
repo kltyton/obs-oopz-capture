@@ -30,6 +30,7 @@ public:
 
 private:
     void RunLoop();
+    void RefreshLocalDesktopProfile();
     static std::string UrlEncode(const std::string& s);
 
     ConfigManager& config_;

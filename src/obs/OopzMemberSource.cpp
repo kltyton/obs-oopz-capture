@@ -3,9 +3,6 @@
 #include <obs-module.h>
 #include <util/platform.h>
 
-#include <windows.h>
-#include <shellapi.h>
-
 #include <algorithm>
 #include <cmath>
 #include <mutex>
@@ -38,11 +35,8 @@ struct MemberSourceContext {
     std::vector<float> rightPlane;
 };
 
-bool OnOpenPanelButtonClicked(obs_properties_t*, obs_property_t*, void*) {
-    if (!g_memberConfig) return false;
-    const auto cfg = g_memberConfig->Get();
-    const std::wstring url = L"http://127.0.0.1:" + std::to_wstring(cfg.serverPort) + L"/";
-    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+bool OnOpenGlobalSettingsClicked(obs_properties_t*, obs_property_t*, void*) {
+    ShowOopzDockPanel();
     return false;
 }
 
@@ -69,7 +63,6 @@ void* MemberSourceCreate(obs_data_t* settings, obs_source_t* source) {
     if (g_memberHub) {
         ctx->sinkHandle = g_memberHub->AddAudioSink([ctx](const StereoAudioChunk& chunk) {
             if (!ctx->source || !chunk.stereoInterleaved || chunk.frameCount == 0) return;
-            // Ignore synthetic tracks for member source
             if (chunk.trackId == kTrackIdFullMix ||
                 chunk.trackId == kTrackIdOverlap ||
                 chunk.trackId == kTrackIdUnassigned) {
@@ -92,8 +85,12 @@ void* MemberSourceCreate(obs_data_t* settings, obs_source_t* source) {
             if (mode == BindMode::BySlot) {
                 matched = (chunk.assignedSlot == slot);
             } else if (!key.empty()) {
-                const std::string resolved = g_memberHub->ResolveMemberIdForKey(key);
-                matched = (chunk.trackId == resolved || chunk.trackName == key);
+                if (key == kTrackIdSelf) {
+                    matched = (chunk.trackId == kTrackIdSelf);
+                } else {
+                    const std::string resolved = g_memberHub->ResolveMemberIdForKey(key);
+                    matched = (chunk.trackId == resolved || chunk.trackName == key);
+                }
             }
             if (!matched) return;
 
@@ -157,7 +154,8 @@ obs_properties_t* MemberSourceProperties(void*) {
     }
 
     obs_properties_add_float_slider(props, "gain_db", obs_module_text("PropGainDb"), -30.0, 18.0, 0.5);
-    obs_properties_add_button2(props, "open_panel", obs_module_text("PropOpenPanel"), OnOpenPanelButtonClicked, nullptr);
+    obs_properties_add_button2(props, "open_settings", obs_module_text("PropOpenPanel"),
+                               OnOpenGlobalSettingsClicked, nullptr);
     return props;
 }
 
