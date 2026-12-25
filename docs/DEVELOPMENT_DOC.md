@@ -11,10 +11,11 @@
 ```mermaid
 flowchart TB
     subgraph Capture["采集与状态输入层"]
-        WebApp["内置 OOPZ 网页版窗口 (WebAppLauncher)\nEdge/Chrome App + CDP 自动接入\n采集自己(slot 0)与各好友独立 WebRTC 音轨"]
-        DesktopWS["OOPZ 桌面端状态通道 (DesktopOverlayWsClient)\nws://127.0.0.1:10274/ + 本地账号头像/昵称自动匹配"]
+        WebApp["内置 OOPZ 网页版 / 录轨小号窗口 (WebAppLauncher)\nEdge/Chrome 独立配置目录 + CDP 自动注入\n支持 Agora Iris 与 TRTC v4/v5，混音前每人独立 WebRTC 音轨"]
+        DesktopWS["OOPZ 桌面端状态通道 (DesktopOverlayWsClient)\nws://127.0.0.1:10274/ + 本地账号/联动开关自动配置"]
+        CloudApi["可选云端账号/Token 接入 (OopzCloudApiClient)\nWindows CNG RSA 签名 + WinHTTP WS + DPAPI 加密落盘"]
         DesktopAudio["OOPZ 桌面端进程音频 (WasapiProcessCapture)\nWASAPI Process Loopback 按进程捕获 oopz.exe"]
-        SelfMic["本机麦克风统一采集 (WasapiMicCapture)\n桌面端或网页版未输出自麦时自动补位"]
+        SelfMic["本机麦克风统一采集 (WasapiMicCapture)\n伴随小号模式或网页版未输出自麦时自动补位"]
     end
 
     subgraph Core["核心路由与录制层 (oopz_core, C++20)"]

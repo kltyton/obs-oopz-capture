@@ -18,6 +18,10 @@ int main() {
     ConfigManager cfgMgr;
     cfgMgr.LoadFromFile(cfgPath);
 
+    // Default mode is WebOnly (true per-speaker web capture)
+    ASSERT_TRUE(cfgMgr.Get().captureMode == CaptureMode::WebOnly);
+    ASSERT_TRUE(cfgMgr.Get().autoLaunchWebOnStart == true);
+
     MemberAudioHub hub(cfgMgr);
     hub.SetWebBridgeStatus(true, true, "8人开黑房", 8);
 
@@ -53,7 +57,7 @@ int main() {
     ASSERT_TRUE(activeMembers[0].name == "kltyton");
     ASSERT_TRUE(activeMembers[0].avatarUrl == "https://usercdn.oopz.cn/avatar.png");
 
-    // Verify unified web self audio (slot 0) takes priority cleanly over WASAPI mic
+    // Verify unified web self audio (slot 0) takes priority cleanly over WASAPI mic in WebOnly mode
     int selfFramesWeb = 0;
     int selfFramesDesk = 0;
     hub.AddAudioSink([&](const StereoAudioChunk& chunk) {
@@ -70,6 +74,23 @@ int main() {
     ASSERT_TRUE(selfFramesWeb == static_cast<int>(kFrameBlockSamples));
     ASSERT_TRUE(selfFramesDesk == 0);
 
+    // Verify CompanionWebDesktop mode: effective source is WebBridge, and companion slot 0 is ignored
+    // so main PC WASAPI mic cleanly feeds __self__!
+    {
+        auto c = cfgMgr.Get();
+        c.captureMode = CaptureMode::CompanionWebDesktop;
+        cfgMgr.Update(c, false);
+        ASSERT_TRUE(hub.GetEffectiveSource() == SourceKind::WebBridge);
+
+        selfFramesWeb = 0;
+        selfFramesDesk = 0;
+        const uint64_t ts2 = ts + 2'000'000'000ull; // > 500ms after previous WebOnly slot 0
+        hub.PushWebAudioFrame(0, mono.data(), kFrameBlockSamples, kDefaultSampleRate, 1, ts2);
+        hub.PushSelfMicAudio48kStereo(stereo.data(), kFrameBlockSamples, ts2 + 10'000'000ull);
+        ASSERT_TRUE(selfFramesWeb == 0);
+        ASSERT_TRUE(selfFramesDesk == static_cast<int>(kFrameBlockSamples));
+    }
+
     // Remembered binding: pin uid_7 to Slot 1
     hub.BindSlot(1, "uid_7", true);
     ASSERT_TRUE(hub.ResolveMemberIdForSlot(1) == "uid_7");
@@ -82,10 +103,15 @@ int main() {
     ASSERT_TRUE(loaded.slotBindings[0].slotIndex == 1 && loaded.slotBindings[0].memberId == "uid_7");
 
     // Verify AutoWebFirst switches to Desktop when WebBridge disconnects
-    ASSERT_TRUE(hub.GetEffectiveSource() == SourceKind::WebBridge);
-    hub.SetDesktopWsStatus(true, true, "");
-    hub.SetWebBridgeStatus(false, false, "", 0);
-    ASSERT_TRUE(hub.GetEffectiveSource() == SourceKind::DesktopClient);
+    {
+        auto c = cfgMgr.Get();
+        c.captureMode = CaptureMode::AutoWebFirst;
+        cfgMgr.Update(c, false);
+        ASSERT_TRUE(hub.GetEffectiveSource() == SourceKind::WebBridge);
+        hub.SetDesktopWsStatus(true, true, "");
+        hub.SetWebBridgeStatus(false, false, "", 0);
+        ASSERT_TRUE(hub.GetEffectiveSource() == SourceKind::DesktopClient);
+    }
 
     std::filesystem::remove(cfgPath, ec);
     std::cout << "test_member_hub PASSED\n";

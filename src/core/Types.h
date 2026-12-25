@@ -23,10 +23,11 @@ constexpr const char* kTrackIdOverlap = "__overlap__";
 constexpr const char* kTrackIdUnassigned = "__unassigned__";
 
 enum class CaptureMode : int {
-    AutoWebFirst = 0, // 网页版连上时优先用网页版，否则用桌面客户端
-    WebOnly = 1,
-    DesktopOnly = 2,
-    Hybrid = 3
+    AutoWebFirst = 0,        // 自动切换：开了网页版用网页版，否则用桌面端
+    WebOnly = 1,             // 默认推荐：内置 OOPZ 网页版（多人同时说话独立分轨）
+    DesktopOnly = 2,         // 仅桌面端（单人轮流说话分轨）
+    Hybrid = 3,              // 混合增强
+    CompanionWebDesktop = 4  // 方案 2：桌面端主号正常通话 + 后台静默录轨小号独立分轨
 };
 
 enum class OverlapPolicy : int {
@@ -69,12 +70,14 @@ struct SlotBinding {
 };
 
 struct PluginConfig {
-    int configSchemaVersion = 2;
-    CaptureMode captureMode = CaptureMode::AutoWebFirst;
+    int configSchemaVersion = 3;
+    CaptureMode captureMode = CaptureMode::WebOnly;
     bool firstRunTracksCreated = false;
     bool autoAssignTrack1Master = false;
 
-    // Web app settings
+    // Web & Companion app settings
+    bool autoLaunchWebOnStart = true;
+    bool companionStartMinimized = false;
     bool webMuteOriginalPage = false;
 
     // Desktop client settings

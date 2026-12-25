@@ -412,7 +412,7 @@ void MultiTrackRecorder::WriteManifest(const std::filesystem::path& dir,
                                        const std::vector<std::string>& files) const {
     nlohmann::json j = {
         {"plugin", "obs-oopz-capture"},
-        {"version", "1.2.1"},
+        {"version", "1.3.0"},
         {"sampleRate", kDefaultSampleRate},
         {"totalFrames", totalFrames},
         {"durationMs", (totalFrames * 1000ull) / kDefaultSampleRate},

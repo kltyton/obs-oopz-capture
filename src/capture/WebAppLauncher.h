@@ -5,23 +5,30 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
 
 namespace oopz {
 
+enum class WebLaunchProfile : int {
+    MainWeb = 0,   // Plan 1: user's primary OOPZ account in standalone app window
+    Companion = 1  // Plan 2: separate companion account profile running alongside OOPZ Desktop
+};
+
 // Launches system Microsoft Edge / Chrome in standalone app-window mode for https://web.oopz.cn
-// using a dedicated profile (remembers login) and automatically injects the per-speaker audio
-// capture bridge over local Chrome DevTools Protocol (CDP). Requires NO browser extensions or Tampermonkey.
+// using an isolated persistent profile (remembers login) and injects the per-speaker audio
+// capture bridge (Agora Iris + TRTC + WebRTC) over local Chrome DevTools Protocol (CDP).
 class WebAppLauncher {
 public:
     WebAppLauncher(MemberAudioHub& hub, WebBridgeServer& bridgeServer);
     ~WebAppLauncher();
 
-    bool Launch();
+    bool Launch(WebLaunchProfile profile = WebLaunchProfile::MainWeb, bool startMinimized = false);
     void Stop();
     bool IsRunning() const;
+    WebLaunchProfile ActiveProfile() const { return activeProfile_.load(); }
     std::string GetLastError() const;
 
     static std::wstring FindInstalledChromiumBrowser();
@@ -38,6 +45,7 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<uint32_t> browserPid_{0};
+    std::atomic<WebLaunchProfile> activeProfile_{WebLaunchProfile::MainWeb};
     std::thread monitorThread_;
     mutable std::mutex errMutex_;
     std::string lastError_;

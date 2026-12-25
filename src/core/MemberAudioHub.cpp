@@ -107,6 +107,7 @@ SourceKind MemberAudioHub::GetEffectiveSource() const {
     }
     switch (config_.captureMode) {
         case CaptureMode::WebOnly:
+        case CaptureMode::CompanionWebDesktop:
             return SourceKind::WebBridge;
         case CaptureMode::DesktopOnly:
             return SourceKind::DesktopClient;
@@ -614,14 +615,21 @@ void MemberAudioHub::PushWebAudioFrame(uint16_t webSlot, const float* samples, u
 
     // Reserved slot 0 = OOPZ Web local self microphone track
     if (webSlot == 0) {
+        bool isCompanion = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            isCompanion = (config_.captureMode == CaptureMode::CompanionWebDesktop);
             status_.webAudioPackets += 1;
-            lastWebSelfAudioNs_ = timestampNs;
-            status_.webSelfAudioActive = true;
+            if (!isCompanion) {
+                lastWebSelfAudioNs_ = timestampNs;
+                status_.webSelfAudioActive = true;
+            }
         }
-        PushUnifiedSelfStereo(stereoBuf.data(), static_cast<uint32_t>(stereoBuf.size() / 2),
-                              timestampNs, SourceKind::WebBridge);
+        // In Companion mode, the user's own mic comes from WasapiMicCapture (main PC mic), not the silent companion tab
+        if (!isCompanion) {
+            PushUnifiedSelfStereo(stereoBuf.data(), static_cast<uint32_t>(stereoBuf.size() / 2),
+                                  timestampNs, SourceKind::WebBridge);
+        }
         return;
     }
 
@@ -841,7 +849,8 @@ void MemberAudioHub::RecomputeSlotsLocked() {
     SourceKind preferred = SourceKind::Unknown;
     if (status_.mockActive) {
         preferred = SourceKind::Mock;
-    } else if (config_.captureMode == CaptureMode::WebOnly) {
+    } else if (config_.captureMode == CaptureMode::WebOnly ||
+               config_.captureMode == CaptureMode::CompanionWebDesktop) {
         preferred = SourceKind::WebBridge;
     } else if (config_.captureMode == CaptureMode::DesktopOnly) {
         preferred = SourceKind::DesktopClient;

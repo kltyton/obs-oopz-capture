@@ -194,12 +194,19 @@ void WebBridgeServer::HandleConnection(uintptr_t clientSock) {
     clientCount_.fetch_add(1);
     hub_.SetWebBridgeStatus(true, false, "", 0);
 
-    const auto cfg = config_.Get();
-    const auto initFrame = WsCodec::EncodeServerText(nlohmann::json{
-        {"type", "bridge_config"},
-        {"muteOriginalPage", cfg.webMuteOriginalPage},
-    }.dump());
-    SendAll(clientSock, initFrame.data(), initFrame.size());
+    auto sendBridgeConfig = [&]() {
+        const auto cfg = config_.Get();
+        const bool isCompanion = (cfg.captureMode == CaptureMode::CompanionWebDesktop);
+        const auto cfgFrame = WsCodec::EncodeServerText(nlohmann::json{
+            {"type", "bridge_config"},
+            {"muteOriginalPage", isCompanion ? true : cfg.webMuteOriginalPage},
+            {"companionMode", isCompanion},
+        }.dump());
+        SendAll(clientSock, cfgFrame.data(), cfgFrame.size());
+    };
+    sendBridgeConfig();
+    CaptureMode lastSentMode = config_.Get().captureMode;
+    bool lastSentMute = config_.Get().webMuteOriginalPage;
 
     DWORD readTimeout = 1000;
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&readTimeout), sizeof(readTimeout));
@@ -254,7 +261,15 @@ void WebBridgeServer::HandleConnection(uintptr_t clientSock) {
         } else if (n == 0) {
             break;
         } else {
-            if (WSAGetLastError() == WSAETIMEDOUT) continue;
+            if (WSAGetLastError() == WSAETIMEDOUT) {
+                const auto curCfg = config_.Get();
+                if (curCfg.captureMode != lastSentMode || curCfg.webMuteOriginalPage != lastSentMute) {
+                    sendBridgeConfig();
+                    lastSentMode = curCfg.captureMode;
+                    lastSentMute = curCfg.webMuteOriginalPage;
+                }
+                continue;
+            }
             break;
         }
     }
@@ -276,8 +291,10 @@ void WebBridgeServer::HandleWebBridgeText(const std::string& jsonText) {
         const std::string selfUid = j.value("selfUid", "");
         const std::string selfName = j.value("selfName", "");
         const std::string selfAvatar = j.value("selfAvatar", "");
+        const bool isCompanion = (config_.Get().captureMode == CaptureMode::CompanionWebDesktop);
 
-        if (!selfUid.empty() || !selfName.empty() || !selfAvatar.empty()) {
+        // In Companion mode, the companion account is NOT the main user (do NOT overwrite main user's self profile!)
+        if (!isCompanion && (!selfUid.empty() || !selfName.empty() || !selfAvatar.empty())) {
             hub_.SetAutoDetectedSelfProfile(selfUid, selfName, selfAvatar);
         }
 
@@ -300,7 +317,16 @@ void WebBridgeServer::HandleWebBridgeText(const std::string& jsonText) {
                 m.sourceKind = SourceKind::WebBridge;
                 m.talking = t.value("talking", false);
                 m.muted = t.value("muted", false);
-                m.isSelf = (!selfUid.empty() && uid == selfUid) || (!selfName.empty() && name == selfName);
+                // In Companion mode: exclude the companion's own account if echoed, AND let MemberAudioHub
+                // match the main desktop user via IsSelfMatchLocked so main user isn't duplicated as a remote track!
+                if (isCompanion) {
+                    if ((!selfUid.empty() && uid == selfUid) || (!selfName.empty() && name == selfName)) {
+                        continue;
+                    }
+                    m.isSelf = hub_.IsSelfMember(uid, name);
+                } else {
+                    m.isSelf = (!selfUid.empty() && uid == selfUid) || (!selfName.empty() && name == selfName);
+                }
                 m.active = true;
 
                 if (slot > 0) slotMap[slot] = uid;

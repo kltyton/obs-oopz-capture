@@ -31,6 +31,7 @@ const char* kEmbeddedOopzBridgeJsTemplate = R"JS(
 
     let ws = null;
     let muteOriginalPage = false;
+    let companionMode = false;
     let reconnectTimer = null;
     let selfUid = '';
     let selfName = '';
@@ -39,45 +40,151 @@ const char* kEmbeddedOopzBridgeJsTemplate = R"JS(
     let currentChannelId = '';
     let currentChannelName = '';
 
-    const userDirectory = new Map();
+    // Alias-aware user directory (links Agora numeric UID <-> OOPZ 32-hex UID <-> userCommonId)
+    const userGroups = new Map();       // groupId -> { canonicalUid, name, avatar, ids: Set }
+    const aliasToGroup = new Map();     // normalizedId -> groupId
+    let nextGroupId = 1;
+
+    const activePeerConnections = new Set();
+    const trackedTrtcClients = new Set();
     const trackIdToUid = new Map();
+    const primaryTrackIdByUid = new Map();
     const capturedTracks = new Map();
     let nextSlot = 1;
 
-    function isLikelyUid(v) {
-        if (typeof v !== 'string') return false;
-        const s = v.trim();
-        return s.length >= 6 && s.length <= 64 && /^[a-zA-Z0-9_-]+$/.test(s);
+    function normId(raw) {
+        if (raw === undefined || raw === null) return '';
+        const s = String(raw).trim();
+        if (s.length < 2 || s.length > 64 || s === '0' || s === 'null' || s === 'undefined') return '';
+        return s;
     }
 
-    function upsertUser(uid, name, avatar) {
-        if (!isLikelyUid(uid)) return;
-        const prev = userDirectory.get(uid) || { uid, name: '', avatar: '' };
-        if (typeof name === 'string' && name.trim().length > 0 && name.trim().length <= 64) {
-            prev.name = name.trim();
-        }
-        if (typeof avatar === 'string' && /^https?:\/\//i.test(avatar.trim())) {
-            prev.avatar = avatar.trim();
-        }
-        userDirectory.set(uid, prev);
+    function isHexUid(s) {
+        return typeof s === 'string' && /^[0-9a-f]{24,40}$/i.test(s);
     }
 
-    function walkJsonForUsers(node, depth) {
-        if (!node || typeof node !== 'object' || depth > 6) return;
+    function expandIdVariants(idStr) {
+        const s = normId(idStr);
+        if (!s) return [];
+        const out = [s];
+        const lower = s.toLowerCase();
+        if (lower !== s) out.push(lower);
+        if (/^\d+$/.test(s)) {
+            const stripped = s.replace(/^0+/, '') || '0';
+            if (stripped !== '0' && !out.includes(stripped)) out.push(stripped);
+            if (stripped.length > 0 && stripped.length < 9) {
+                const pad9 = stripped.padStart(9, '0');
+                if (!out.includes(pad9)) out.push(pad9);
+            }
+        }
+        return out;
+    }
+
+    function linkAliases(rawIds) {
+        const ids = [];
+        for (const r of rawIds) {
+            for (const v of expandIdVariants(r)) {
+                if (!ids.includes(v)) ids.push(v);
+            }
+        }
+        if (ids.length === 0) return null;
+
+        let targetGroupId = null;
+        for (const id of ids) {
+            const g = aliasToGroup.get(id);
+            if (g !== undefined) {
+                targetGroupId = g;
+                break;
+            }
+        }
+        if (targetGroupId === null) {
+            targetGroupId = nextGroupId++;
+            userGroups.set(targetGroupId, { canonicalUid: '', name: '', avatar: '', ids: new Set() });
+        }
+        const target = userGroups.get(targetGroupId);
+
+        for (const id of ids) {
+            const existingG = aliasToGroup.get(id);
+            if (existingG !== undefined && existingG !== targetGroupId) {
+                const other = userGroups.get(existingG);
+                if (other) {
+                    if (!target.canonicalUid && other.canonicalUid) target.canonicalUid = other.canonicalUid;
+                    if (!target.name && other.name) target.name = other.name;
+                    if (!target.avatar && other.avatar) target.avatar = other.avatar;
+                    for (const oid of other.ids) {
+                        target.ids.add(oid);
+                        aliasToGroup.set(oid, targetGroupId);
+                    }
+                    userGroups.delete(existingG);
+                }
+            }
+            target.ids.add(id);
+            aliasToGroup.set(id, targetGroupId);
+            if (isHexUid(id) && !isHexUid(target.canonicalUid)) {
+                target.canonicalUid = id.toLowerCase();
+            }
+        }
+        if (!target.canonicalUid) target.canonicalUid = ids[0];
+        return target;
+    }
+
+    function upsertUser(rawIds, name, avatar) {
+        const grp = linkAliases(rawIds);
+        if (!grp) return;
+        if (typeof name === 'string') {
+            const n = name.trim();
+            if (n.length > 0 && n.length <= 64) grp.name = n;
+        }
+        if (typeof avatar === 'string') {
+            const a = avatar.trim();
+            if (/^https?:\/\//i.test(a)) grp.avatar = a;
+        }
+    }
+
+    function lookupUser(rawId) {
+        for (const v of expandIdVariants(rawId)) {
+            const gid = aliasToGroup.get(v);
+            if (gid !== undefined) return userGroups.get(gid) || null;
+        }
+        return null;
+    }
+
+    function walkJsonForUsers(node, depth, budget) {
+        if (!node || typeof node !== 'object' || depth > 8) return;
+        if (!budget) budget = { left: 1200 };
+        if (budget.left <= 0) return;
+        budget.left--;
+
         if (Array.isArray(node)) {
-            for (let i = 0; i < Math.min(node.length, 250); i++) walkJsonForUsers(node[i], depth + 1);
+            for (let i = 0; i < Math.min(node.length, 250) && budget.left > 0; i++) {
+                walkJsonForUsers(node[i], depth + 1, budget);
+            }
             return;
         }
-        const uid = node.uid || node.person || node.userId || node.user_id;
-        const name = node.name || node.nickname || node.nickName || node.displayName || node.personName;
-        const avatar = node.avatar || node.avatarUrl || node.headImg || node.icon;
-        if (typeof uid === 'string' && isLikelyUid(uid) && (name || avatar)) {
-            upsertUser(uid, name, avatar);
+
+        const hasContainer = ('roomId' in node || 'areaName' in node || 'channelName' in node);
+        const hasUserKey = ('uid' in node || 'userAccount' in node || 'userCommonId' in node ||
+                            'commonId' in node || 'rtcUid' in node || 'person' in node ||
+                            'nickname' in node || 'nickName' in node || 'personName' in node);
+        const hasAvatarKey = ('avatar' in node || 'avatarUrl' in node || 'headImg' in node || 'headUrl' in node);
+
+        if ((hasUserKey || hasAvatarKey) && !(hasContainer && !hasUserKey)) {
+            const idList = [
+                node.uid, node.userAccount, node.userCommonId, node.commonId,
+                node.rtcUid, node.person, node.userId, node.user_id, node.peerId
+            ];
+            if (!hasContainer && node.pid) idList.push(node.pid);
+            const name = node.nickname || node.nickName || node.displayName || node.personName || node.remarkName || node.name;
+            const avatar = node.avatar || node.avatarUrl || node.headImg || node.headUrl || node.icon;
+            if (name || avatar || idList.filter(Boolean).length >= 2) {
+                upsertUser(idList, name, avatar);
+            }
         }
+
         const keys = Object.keys(node);
-        for (let i = 0; i < Math.min(keys.length, 200); i++) {
+        for (let i = 0; i < Math.min(keys.length, 200) && budget.left > 0; i++) {
             const val = node[keys[i]];
-            if (val && typeof val === 'object') walkJsonForUsers(val, depth + 1);
+            if (val && typeof val === 'object') walkJsonForUsers(val, depth + 1, budget);
         }
     }
 
@@ -89,16 +196,51 @@ const char* kEmbeddedOopzBridgeJsTemplate = R"JS(
             const parsed = JSON.parse(t);
             walkJsonForUsers(parsed, 0);
             const u = String(url || '').toLowerCase();
-            if (u.includes('persondetail') && parsed.data && isLikelyUid(parsed.data.uid)) {
-                selfUid = String(parsed.data.uid);
-                if (parsed.data.name || parsed.data.nickname) selfName = String(parsed.data.name || parsed.data.nickname);
+            if ((u.includes('persondetail') || u.includes('selfdetail')) && parsed.data && normId(parsed.data.uid)) {
+                selfUid = String(parsed.data.uid).trim();
+                if (parsed.data.name || parsed.data.nickname) selfName = String(parsed.data.name || parsed.data.nickname).trim();
                 const av = parsed.data.avatar || parsed.data.avatarUrl || parsed.data.headImg || parsed.data.icon;
                 if (typeof av === 'string' && /^https?:\/\//i.test(av.trim())) selfAvatar = av.trim();
+                upsertUser([parsed.data.uid, parsed.data.userCommonId, parsed.data.pid], selfName, selfAvatar);
             }
             if (u.includes('channel/enter') && parsed.data) {
-                const ch = parsed.data.channelId || parsed.data.channel;
+                const ch = parsed.data.channelId || parsed.data.channel || parsed.data.roomId;
                 if (ch) currentChannelId = String(ch);
                 if (parsed.data.channelName || parsed.data.name) currentChannelName = String(parsed.data.channelName || parsed.data.name);
+            }
+        } catch (_) {}
+    }
+
+    function scanLocalStorageForUsers() {
+        try {
+            if (!window.localStorage) return;
+            const len = Math.min(window.localStorage.length || 0, 300);
+            for (let i = 0; i < len; i++) {
+                const key = window.localStorage.key(i);
+                if (!key) continue;
+                if (!selfUid) {
+                    const m = key.match(/^oopz_([0-9a-f]{24,40})_/i);
+                    if (m && isHexUid(m[1])) selfUid = m[1].toLowerCase();
+                }
+                const val = window.localStorage.getItem(key);
+                if (!val || typeof val !== 'string' || val.length < 2 || val.length > 512 * 1024) continue;
+                if (key.includes('user_detail_cache_key')) {
+                    try {
+                        let inner = JSON.parse(val);
+                        if (typeof inner === 'string') inner = JSON.parse(inner);
+                        if (inner && inner.user_detail_cache_key && typeof inner.user_detail_cache_key === 'string') {
+                            inner = JSON.parse(inner.user_detail_cache_key);
+                        }
+                        if (inner && inner.data && normId(inner.data.uid)) {
+                            selfUid = String(inner.data.uid).trim();
+                            if (inner.data.name) selfName = String(inner.data.name).trim();
+                            if (inner.data.avatar && /^https?:\/\//i.test(inner.data.avatar)) selfAvatar = inner.data.avatar;
+                            upsertUser([inner.data.uid, inner.data.userCommonId, inner.data.pid], selfName, selfAvatar);
+                        }
+                    } catch (_) {}
+                } else if (val[0] === '{' || val[0] === '[') {
+                    ingestJsonText('', val);
+                }
             }
         } catch (_) {}
     }
@@ -112,10 +254,16 @@ class ObsOopzPcmProcessor extends AudioWorkletProcessor {
         this._buf = new Float32Array(480);
         this._pos = 0;
         this._stopped = false;
-        this.port.onmessage = (e) => { if (e.data === 'stop') this._stopped = true; };
+        this._paused = false;
+        this.port.onmessage = (e) => {
+            if (e.data === 'stop') this._stopped = true;
+            else if (e.data === 'pause') this._paused = true;
+            else if (e.data === 'resume') this._paused = false;
+        };
     }
     process(inputs) {
         if (this._stopped) return false;
+        if (this._paused) return true;
         const input = inputs[0];
         if (!input || input.length === 0) return true;
         const ch0 = input[0];
@@ -172,6 +320,26 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
         try { ws.send(buf); } catch (_) {}
     }
 
+    function isLocalSenderTrack(trackId) {
+        if (!trackId) return false;
+        if (selfTrackRec && selfTrackRec.trackId === trackId) return true;
+        for (const pc of activePeerConnections) {
+            try {
+                if (pc.connectionState === 'closed') { activePeerConnections.delete(pc); continue; }
+                if (typeof pc.getSenders === 'function') {
+                    for (const s of pc.getSenders()) {
+                        if (s && s.track && s.track.id === trackId) return true;
+                    }
+                }
+            } catch (_) {}
+        }
+        return false;
+    }
+
+    function isLiveRemoteAudioTrack(track) {
+        return !!(track && track.kind === 'audio' && track.readyState === 'live' && !isLocalSenderTrack(track.id));
+    }
+
     function detachTrack(trackId) {
         const rec = capturedTracks.get(trackId);
         if (!rec) return;
@@ -190,6 +358,20 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
         rec.talking = Math.sqrt(sum / samples.length) > 0.008;
     }
 
+    function resolveCanonicalUidForRec(rec) {
+        const raw = rec.uid || trackIdToUid.get(rec.trackId) || '';
+        if (!raw) return '';
+        const grp = lookupUser(raw);
+        return (grp && grp.canonicalUid) ? grp.canonicalUid : raw;
+    }
+
+    function isRecSuppressed(rec) {
+        const canon = resolveCanonicalUidForRec(rec);
+        if (!canon) return false;
+        const primary = primaryTrackIdByUid.get(canon);
+        return !!(primary && primary !== rec.trackId && capturedTracks.has(primary));
+    }
+
     async function attachSelfAudioTrack(track) {
         if (!track || track.kind !== 'audio' || track.readyState === 'ended') return;
         if (selfTrackRec && selfTrackRec.trackId === track.id) return;
@@ -201,6 +383,9 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
             try { if (selfTrackRec.sourceNode) selfTrackRec.sourceNode.disconnect(); } catch (_) {}
             selfTrackRec = null;
         }
+        // If mistakenly captured earlier as remote, remove it from remote map
+        if (capturedTracks.has(track.id)) detachTrack(track.id);
+
         const rec = {
             slot: 0,
             trackId: track.id,
@@ -241,7 +426,7 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
                     numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
                 });
                 node.port.onmessage = (ev) => {
-                    if (!(ev.data instanceof ArrayBuffer)) return;
+                    if (companionMode || !(ev.data instanceof ArrayBuffer)) return;
                     const samples = new Float32Array(ev.data);
                     updateVad(rec, samples);
                     sendOoc1Frame(0, rec.sampleRate, samples);
@@ -253,6 +438,7 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
             } else if (typeof ctx.createScriptProcessor === 'function') {
                 const sp = ctx.createScriptProcessor(512, 1, 1);
                 sp.onaudioprocess = (ev) => {
+                    if (companionMode) return;
                     const samples = new Float32Array(ev.inputBuffer.getChannelData(0));
                     updateVad(rec, samples);
                     sendOoc1Frame(0, rec.sampleRate, samples);
@@ -269,12 +455,12 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
     }
 
     async function attachRemoteAudioTrack(track, hintUid, streamId) {
-        if (!track || track.kind !== 'audio' || track.readyState === 'ended') return;
-        if (selfTrackRec && selfTrackRec.trackId === track.id) return;
+        if (!isLiveRemoteAudioTrack(track)) return;
+        const cleanHint = normId(hintUid);
         if (capturedTracks.has(track.id)) {
-            if (hintUid && isLikelyUid(hintUid)) {
-                capturedTracks.get(track.id).uid = hintUid;
-                trackIdToUid.set(track.id, hintUid);
+            if (cleanHint) {
+                capturedTracks.get(track.id).uid = cleanHint;
+                trackIdToUid.set(track.id, cleanHint);
             }
             return;
         }
@@ -282,7 +468,7 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
         const rec = {
             slot,
             trackId: track.id,
-            uid: hintUid || trackIdToUid.get(track.id) || (streamId ? trackIdToUid.get(streamId) : '') || '',
+            uid: cleanHint || trackIdToUid.get(track.id) || (streamId ? trackIdToUid.get(streamId) : '') || '',
             track,
             sampleRate: 48000,
             talking: false,
@@ -313,7 +499,7 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
                     numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
                 });
                 node.port.onmessage = (ev) => {
-                    if (!(ev.data instanceof ArrayBuffer)) return;
+                    if (!(ev.data instanceof ArrayBuffer) || isRecSuppressed(rec)) return;
                     const samples = new Float32Array(ev.data);
                     updateVad(rec, samples);
                     sendOoc1Frame(rec.slot, rec.sampleRate, samples);
@@ -325,6 +511,7 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
             } else if (typeof ctx.createScriptProcessor === 'function') {
                 const sp = ctx.createScriptProcessor(512, 1, 1);
                 sp.onaudioprocess = (ev) => {
+                    if (isRecSuppressed(rec)) return;
                     const samples = new Float32Array(ev.inputBuffer.getChannelData(0));
                     updateVad(rec, samples);
                     sendOoc1Frame(rec.slot, rec.sampleRate, samples);
@@ -340,33 +527,200 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
         }
     }
 
+    // ---- Agora Iris SDK Interception (used by Flutter web.oopz.cn) ----
+    function wrapIrisCoreLib(lib) {
+        if (!lib || (typeof lib !== 'object' && typeof lib !== 'function') || lib.__obsOopzWrapped) return lib;
+        if (typeof lib.createIrisEventHandler === 'function') {
+            try {
+                const origCreate = lib.createIrisEventHandler.bind(lib);
+                lib.createIrisEventHandler = function (cb) {
+                    if (typeof cb === 'function') {
+                        return origCreate(function (evParam) {
+                            try {
+                                if (evParam && typeof evParam.data === 'string' && evParam.data.length >= 2) {
+                                    ingestJsonText('', evParam.data);
+                                }
+                            } catch (_) {}
+                            return cb.call(this, evParam);
+                        });
+                    }
+                    return origCreate(cb);
+                };
+                lib.__obsOopzWrapped = true;
+            } catch (_) {}
+        }
+        return lib;
+    }
+
+    try {
+        if (window.IrisCore) wrapIrisCoreLib(window.IrisCore);
+        else {
+            let icVal = undefined;
+            Object.defineProperty(window, 'IrisCore', {
+                configurable: true, enumerable: true,
+                get: () => icVal,
+                set: (v) => { icVal = wrapIrisCoreLib(v); }
+            });
+        }
+    } catch (_) {}
+
+    function syncAgoraIrisMappings() {
+        if (window.IrisCore) wrapIrisCoreLib(window.IrisCore);
+        const managers = [];
+        try {
+            if (window.__AGORA_IRIS_CLIENT_MANAGER__) managers.push(window.__AGORA_IRIS_CLIENT_MANAGER__);
+            const engines = window.__AGORA_IRIS_API_ENGINE_LIST__;
+            if (Array.isArray(engines)) {
+                for (const eng of engines) {
+                    const ics = eng && eng.apiInterceptors;
+                    if (!Array.isArray(ics)) continue;
+                    for (const ic of ics) {
+                        if (ic && ic.irisClientManager && !managers.includes(ic.irisClientManager)) {
+                            managers.push(ic.irisClientManager);
+                        }
+                    }
+                }
+            }
+        } catch (_) {}
+
+        for (const mgr of managers) {
+            try {
+                if (Array.isArray(mgr.userInfoList)) {
+                    for (const ui of mgr.userInfoList) {
+                        if (!ui || ui.uid === undefined || ui.uid === null || !ui.userAccount) continue;
+                        linkAliases([ui.uid, ui.userAccount]);
+                    }
+                }
+                const clients = mgr && mgr.irisClientList;
+                if (!Array.isArray(clients)) continue;
+                for (const client of clients) {
+                    const rtc = client && client.agoraRTCClient;
+                    const chId = (client && client.connection && client.connection.channelId) || (rtc && rtc.channelName) || '';
+                    if (chId) currentChannelId = String(chId);
+                    if (!rtc) continue;
+                    const remotes = Array.isArray(rtc.remoteUsers) ? rtc.remoteUsers : [];
+                    for (const u of remotes) {
+                        if (!u || u.uid === undefined || u.uid === null || u.hasAudio === false) continue;
+                        const at = u.audioTrack;
+                        if (!at) continue;
+                        const uidStr = normId(u.uid);
+                        if (!uidStr) continue;
+                        if (u._uintid !== undefined && u._uintid !== null) {
+                            linkAliases([uidStr, u._uintid]);
+                        }
+                        const grp = lookupUser(uidStr);
+                        const canon = (grp && grp.canonicalUid) ? grp.canonicalUid : uidStr;
+
+                        let invokedTrack = null;
+                        if (typeof at.getMediaStreamTrack === 'function') {
+                            try { invokedTrack = at.getMediaStreamTrack(true); } catch (_) {}
+                        }
+                        const cands = [
+                            at._originMediaStreamTrack,
+                            at._rtpTransceiver && at._rtpTransceiver.receiver && at._rtpTransceiver.receiver.track,
+                            at.mediaStreamTrack,
+                            at._mediaStreamTrack,
+                            invokedTrack,
+                            at._lowRtpTransceiver && at._lowRtpTransceiver.receiver && at._lowRtpTransceiver.receiver.track
+                        ];
+                        let primary = null;
+                        for (const mst of cands) {
+                            if (!isLiveRemoteAudioTrack(mst)) continue;
+                            trackIdToUid.set(mst.id, canon);
+                            if (capturedTracks.has(mst.id)) capturedTracks.get(mst.id).uid = canon;
+                            if (!primary) primary = mst;
+                        }
+                        if (primary) {
+                            primaryTrackIdByUid.set(canon, primary.id);
+                            if (!capturedTracks.has(primary.id)) {
+                                attachRemoteAudioTrack(primary, canon, '');
+                            }
+                        }
+                    }
+                }
+            } catch (_) {}
+        }
+    }
+
+    // ---- Tencent TRTC v4 + v5 SDK Interception ----
+    function trackTrtcClientInstance(client) {
+        if (!client || trackedTrtcClients.has(client)) return client;
+        trackedTrtcClients.add(client);
+        if (typeof client.on === 'function') {
+            const bind = (ev) => {
+                try {
+                    const stream = ev && (ev.stream || ev);
+                    const uid = (stream && typeof stream.getUserId === 'function' && stream.getUserId()) ||
+                                (ev && (ev.userId || ev.uid)) || '';
+                    const at = stream && typeof stream.getAudioTrack === 'function' ? stream.getAudioTrack() : null;
+                    if (at && normId(uid)) {
+                        trackIdToUid.set(at.id, normId(uid));
+                        attachRemoteAudioTrack(at, normId(uid), '');
+                    }
+                } catch (_) {}
+            };
+            client.on('stream-subscribed', bind);
+            client.on('stream-updated', bind);
+            client.on('remote-audio-available', bind);
+        }
+        return client;
+    }
+
     function wrapTrtcLib(lib) {
         if (!lib || lib.__obsOopzWrapped) return lib;
         lib.__obsOopzWrapped = true;
         if (typeof lib.createClient === 'function') {
             const orig = lib.createClient.bind(lib);
             lib.createClient = function (...args) {
-                const client = orig(...args);
-                if (client && typeof client.on === 'function') {
-                    const bind = (ev) => {
-                        try {
-                            const stream = ev && (ev.stream || ev);
-                            const uid = (stream && typeof stream.getUserId === 'function' && stream.getUserId()) ||
-                                (ev && (ev.userId || ev.uid)) || '';
-                            const at = stream && typeof stream.getAudioTrack === 'function' ? stream.getAudioTrack() : null;
-                            if (at && uid) {
-                                trackIdToUid.set(at.id, String(uid));
-                                attachRemoteAudioTrack(at, String(uid), '');
-                            }
-                        } catch (_) {}
-                    };
-                    client.on('stream-subscribed', bind);
-                    client.on('stream-updated', bind);
-                }
-                return client;
+                return trackTrtcClientInstance(orig(...args));
+            };
+        }
+        if (typeof lib.create === 'function') {
+            const origCreate = lib.create.bind(lib);
+            lib.create = function (...args) {
+                return trackTrtcClientInstance(origCreate(...args));
             };
         }
         return lib;
+    }
+
+    function syncTrtcMappings() {
+        if (window.TRTC) wrapTrtcLib(window.TRTC);
+        for (const client of trackedTrtcClients) {
+            try {
+                const room = client && client._room;
+                const remoteMap = room && room.remotePublishedUserMap;
+                if (!remoteMap || typeof remoteMap.forEach !== 'function') continue;
+                remoteMap.forEach((entry, userId) => {
+                    const uidStr = normId(userId);
+                    if (!uidStr) return;
+                    const grp = lookupUser(uidStr);
+                    const canon = (grp && grp.canonicalUid) ? grp.canonicalUid : uidStr;
+                    const rt = entry && entry.remoteAudioTrack;
+                    let t1 = null, t2 = null;
+                    if (typeof client.getAudioTrack === 'function') {
+                        try { t1 = client.getAudioTrack({ userId }); } catch (_) {}
+                    }
+                    if (rt && typeof rt.getMediaStreamTrack === 'function') {
+                        try { t2 = rt.getMediaStreamTrack(); } catch (_) {}
+                    }
+                    const cands = [rt && rt.mediaTrack, rt && rt._mediaTrack, rt && rt.mediaStreamTrack, t2, t1];
+                    let primary = null;
+                    for (const mst of cands) {
+                        if (!isLiveRemoteAudioTrack(mst)) continue;
+                        trackIdToUid.set(mst.id, canon);
+                        if (capturedTracks.has(mst.id)) capturedTracks.get(mst.id).uid = canon;
+                        if (!primary) primary = mst;
+                    }
+                    if (primary) {
+                        primaryTrackIdByUid.set(canon, primary.id);
+                        if (!capturedTracks.has(primary.id)) {
+                            attachRemoteAudioTrack(primary, canon, '');
+                        }
+                    }
+                });
+            } catch (_) {}
+        }
     }
 
     try {
@@ -389,12 +743,13 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
         }
         const WrappedPC = function (...args) {
             const pc = Reflect.construct(NativeRTCPeerConnection, args, new.target || NativeRTCPeerConnection);
+            activePeerConnections.add(pc);
             try {
                 pc.addEventListener('track', (ev) => {
                     if (ev && ev.track && ev.track.kind === 'audio') {
                         const sid = (ev.streams && ev.streams[0] && ev.streams[0].id) || '';
                         let hintUid = '';
-                        const m = sid.match(/([0-9a-fA-F]{16,40})/);
+                        const m = sid.match(/([0-9a-fA-F]{24,40})/);
                         if (m) hintUid = m[1];
                         attachRemoteAudioTrack(ev.track, hintUid, sid);
                     }
@@ -431,7 +786,7 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
             try {
                 if (this !== sharedAudioCtx && stream && typeof stream.getAudioTracks === 'function') {
                     for (const t of stream.getAudioTracks()) {
-                        if (t.readyState === 'live') attachRemoteAudioTrack(t, '', stream.id || '');
+                        if (isLiveRemoteAudioTrack(t)) attachRemoteAudioTrack(t, '', stream.id || '');
                     }
                 }
             } catch (_) {}
@@ -473,9 +828,23 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
         };
     }
 
+    try {
+        if (typeof Storage !== 'undefined' && Storage.prototype && typeof Storage.prototype.setItem === 'function') {
+            const origSet = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (k, v) {
+                origSet.call(this, k, v);
+                try {
+                    if (this === window.localStorage && typeof v === 'string' && (v[0] === '{' || v[0] === '[')) {
+                        setTimeout(() => ingestJsonText('', v), 0);
+                    }
+                } catch (_) {}
+            };
+        }
+    } catch (_) {}
+
     function applyPageMute() {
         try {
-            document.querySelectorAll('audio').forEach((el) => {
+            document.querySelectorAll('audio, video').forEach((el) => {
                 if (el.dataset.obsOrigMuted === undefined) el.dataset.obsOrigMuted = String(el.muted);
                 el.muted = muteOriginalPage ? true : (el.dataset.obsOrigMuted === 'true');
             });
@@ -485,13 +854,18 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
     function pushStateNow() {
         if (!ws || ws.readyState !== NativeWebSocket.OPEN) return;
         const tracks = [];
+        const emittedUids = new Set();
         for (const rec of capturedTracks.values()) {
-            if (rec.track.readyState === 'ended') continue;
-            const uid = rec.uid || trackIdToUid.get(rec.trackId) || ('slot_' + rec.slot);
-            const info = userDirectory.get(uid);
+            if (rec.track.readyState === 'ended' || isLocalSenderTrack(rec.trackId)) continue;
+            if (isRecSuppressed(rec)) continue;
+            const canon = resolveCanonicalUidForRec(rec) || ('slot_' + rec.slot);
+            if (emittedUids.has(canon)) continue;
+            emittedUids.add(canon);
+
+            const info = lookupUser(canon);
             tracks.push({
                 slot: rec.slot,
-                uid,
+                uid: canon,
                 name: (info && info.name) || ('OOPZ 好友 ' + rec.slot),
                 avatar: (info && info.avatar) || '',
                 talking: rec.talking,
@@ -500,7 +874,7 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
                 channels: 1,
             });
         }
-        const selfInfo = selfUid ? userDirectory.get(selfUid) : null;
+        const selfInfo = selfUid ? lookupUser(selfUid) : null;
         const resolvedSelfName = selfName || (selfInfo && selfInfo.name) || '';
         const resolvedSelfAvatar = selfAvatar || (selfInfo && selfInfo.avatar) || '';
         try {
@@ -523,13 +897,14 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
         try {
             ws = new NativeWebSocket(WS_URL);
             ws.binaryType = 'arraybuffer';
-            ws.onopen = () => pushStateNow();
+            ws.onopen = () => { scanLocalStorageForUsers(); pushStateNow(); };
             ws.onmessage = (ev) => {
                 if (typeof ev.data === 'string') {
                     try {
                         const msg = JSON.parse(ev.data);
                         if (msg.type === 'bridge_config') {
                             muteOriginalPage = !!msg.muteOriginalPage;
+                            companionMode = !!msg.companionMode;
                             applyPageMute();
                         }
                     } catch (_) {}
@@ -545,10 +920,16 @@ registerProcessor('obs-oopz-pcm-processor', ObsOopzPcmProcessor);
         } catch (_) {}
     }
 
+    setTimeout(scanLocalStorageForUsers, 1200);
+    setTimeout(scanLocalStorageForUsers, 4000);
+
     setInterval(() => {
         for (const [id, rec] of capturedTracks.entries()) {
-            if (rec.track.readyState === 'ended') detachTrack(id);
+            if (rec.track.readyState === 'ended' || isLocalSenderTrack(id)) detachTrack(id);
         }
+        primaryTrackIdByUid.clear();
+        syncAgoraIrisMappings();
+        syncTrtcMappings();
         if (muteOriginalPage) applyPageMute();
         pushStateNow();
     }, 500);
@@ -630,8 +1011,10 @@ std::string WebAppLauncher::BuildEmbeddedCaptureScript(uint16_t bridgePort) cons
     return js;
 }
 
-bool WebAppLauncher::Launch() {
-    if (IsRunning()) return true;
+bool WebAppLauncher::Launch(WebLaunchProfile profile, bool startMinimized) {
+    if (IsRunning() && activeProfile_.load() == profile) {
+        return true;
+    }
     Stop();
 
     const std::wstring browserExe = FindInstalledChromiumBrowser();
@@ -644,9 +1027,11 @@ bool WebAppLauncher::Launch() {
 
     const uint16_t cdpPort = PickFreeLocalPort();
     const char* appData = std::getenv("APPDATA");
+    const std::string profileFolder =
+        (profile == WebLaunchProfile::Companion) ? "oopz-companion-profile" : "oopz-web-profile";
     std::filesystem::path profileDir =
         (appData ? Utf8ToPath(appData) : std::filesystem::temp_directory_path()) /
-        "obs-studio" / "plugin_config" / "obs-oopz-capture" / "oopz-web-profile";
+        "obs-studio" / "plugin_config" / "obs-oopz-capture" / profileFolder;
     std::error_code ec;
     std::filesystem::create_directories(profileDir, ec);
 
@@ -655,9 +1040,16 @@ bool WebAppLauncher::Launch() {
         + L" --user-data-dir=\"" + profileDir.wstring() + L"\""
         + L" --remote-debugging-port=" + std::to_wstring(cdpPort)
         + L" --no-first-run --no-default-browser-check --window-size=1180,760";
+    if (profile == WebLaunchProfile::Companion) {
+        cmd += L" --mute-audio";
+    }
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
+    if (startMinimized) {
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_SHOWMINNOACTIVE;
+    }
     PROCESS_INFORMATION pi{};
     std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
     cmdBuf.push_back(L'\0');
@@ -673,6 +1065,7 @@ bool WebAppLauncher::Launch() {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
 
+    activeProfile_.store(profile);
     browserPid_.store(pi.dwProcessId);
     running_.store(true);
     {
@@ -802,7 +1195,6 @@ bool WebAppLauncher::InjectIntoTarget(const std::string& wsPath, uint16_t cdpPor
         {"params", {{"expression", jsCode}}},
     });
 
-    // Drain brief responses so Chromium processes the commands cleanly
     char drain[2048];
     recv(s, drain, sizeof(drain), 0);
 
@@ -835,12 +1227,10 @@ void WebAppLauncher::MonitorAndInjectLoop(uint16_t cdpPort) {
                         if (wsUrl.empty() || id.empty()) continue;
                         if (url.find("oopz.cn") == std::string::npos) continue;
 
-                        // Extract /devtools/page/... path from ws://127.0.0.1:port/devtools/page/...
                         size_t pathPos = wsUrl.find("/devtools/");
                         if (pathPos == std::string::npos) continue;
                         const std::string wsPath = wsUrl.substr(pathPos);
 
-                        // Inject when new page appears or bridge is not yet connected
                         const bool needInject = (injectedTargets.count(id) == 0) ||
                                                 !hub_.GetSystemStatus().webBridgeConnected;
                         if (needInject) {

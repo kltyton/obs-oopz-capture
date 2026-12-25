@@ -229,6 +229,19 @@ try {
         Install-IntoTarget -SrcDll $SrcDll -SrcData $SrcData -BinDir $t.Bin -DataDir $t.Data
     }
 
+    # Prevent OBS from loading a stale duplicate copy from ProgramData when installing into an OBS folder
+    if (-not $UseProgramData) {
+        $staleGlobal = Combine-Path $env:ProgramData "obs-studio\plugins\obs-oopz-capture"
+        if (Safe-DirExists $staleGlobal) {
+            try {
+                Remove-Item -LiteralPath $staleGlobal -Recurse -Force -ErrorAction Stop
+                Write-Host "  [CLEAN] Removed stale global copy: $staleGlobal" -ForegroundColor Yellow
+            } catch {
+                Write-Warning "Found older plugin copy at $staleGlobal; run as Administrator or uninstall it so OBS loads the new version."
+            }
+        }
+    }
+
     # Auto-enable OOPZ desktop local data link (game_overlay open_config=true) if OOPZ is installed
     try {
         foreach ($oopzRoot in @((Combine-Path $env:APPDATA "oopz"), (Combine-Path $env:LOCALAPPDATA "oopz\sandbox"))) {

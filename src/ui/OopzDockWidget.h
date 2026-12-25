@@ -81,12 +81,15 @@ private:
     // Essential settings
     QComboBox* modeCombo_ = nullptr;
     QComboBox* formatCombo_ = nullptr;
+    QCheckBox* autoLaunchWebCheck_ = nullptr;
     QCheckBox* syncRecCheck_ = nullptr;
     QPushButton* openWebSettingsBtn_ = nullptr;
 
     // Collapsible advanced settings
     QPushButton* advToggleBtn_ = nullptr;
     QWidget* advPanel_ = nullptr;
+    QCheckBox* companionMinCheck_ = nullptr;
+    QCheckBox* webMutePageCheck_ = nullptr;
     QCheckBox* assignTrack1Check_ = nullptr;
     QCheckBox* autoEnableOverlayCheck_ = nullptr;
     QCheckBox* autoHideOverlayCheck_ = nullptr;

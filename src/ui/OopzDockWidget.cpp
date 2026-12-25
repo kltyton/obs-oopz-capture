@@ -365,11 +365,12 @@ QWidget* OopzDockWidget::BuildSettingsPage() {
     bLay->setContentsMargins(12, 12, 12, 12);
     bLay->setSpacing(10);
 
-    bLay->addWidget(MakeFieldLabel(QStringLiteral("连接方式"), basicCard));
+    bLay->addWidget(MakeFieldLabel(QStringLiteral("工作模式"), basicCard));
     modeCombo_ = new QComboBox(basicCard);
-    modeCombo_->addItem(QStringLiteral("自动匹配（网页版 / 桌面端）"), static_cast<int>(CaptureMode::AutoWebFirst));
-    modeCombo_->addItem(QStringLiteral("仅 OOPZ 网页版"), static_cast<int>(CaptureMode::WebOnly));
-    modeCombo_->addItem(QStringLiteral("仅 OOPZ 桌面端"), static_cast<int>(CaptureMode::DesktopOnly));
+    modeCombo_->addItem(QStringLiteral("网页版（默认推荐：多人独立分轨）"), static_cast<int>(CaptureMode::WebOnly));
+    modeCombo_->addItem(QStringLiteral("桌面端主号 + 录轨小号（独立分轨）"), static_cast<int>(CaptureMode::CompanionWebDesktop));
+    modeCombo_->addItem(QStringLiteral("自动切换（网页版优先 / 桌面端）"), static_cast<int>(CaptureMode::AutoWebFirst));
+    modeCombo_->addItem(QStringLiteral("仅桌面端（仅单人轮流说话分轨）"), static_cast<int>(CaptureMode::DesktopOnly));
     bLay->addWidget(modeCombo_);
 
     bLay->addWidget(MakeFieldLabel(QStringLiteral("分轨录音格式"), basicCard));
@@ -380,6 +381,9 @@ QWidget* OopzDockWidget::BuildSettingsPage() {
     formatCombo_->addItem(QStringLiteral("FLAC 16-bit 无损压缩"), static_cast<int>(AudioFileFormat::Flac16));
     formatCombo_->addItem(QStringLiteral("FLAC 24-bit 无损压缩"), static_cast<int>(AudioFileFormat::Flac24));
     bLay->addWidget(formatCombo_);
+
+    autoLaunchWebCheck_ = new QCheckBox(QStringLiteral("打开 OBS 时自动打开 OOPZ 网页版 / 小号窗口"), basicCard);
+    bLay->addWidget(autoLaunchWebCheck_);
 
     syncRecCheck_ = new QCheckBox(QStringLiteral("随 OBS 录制自动生成每人独立音轨与字幕"), basicCard);
     bLay->addWidget(syncRecCheck_);
@@ -407,9 +411,13 @@ QWidget* OopzDockWidget::BuildSettingsPage() {
     aLay->setContentsMargins(12, 12, 12, 12);
     aLay->setSpacing(9);
 
+    companionMinCheck_ = new QCheckBox(QStringLiteral("录轨小号窗口后台最小化启动"), advPanel_);
+    webMutePageCheck_ = new QCheckBox(QStringLiteral("网页版模式下静音原网页声音（仅用 OBS 监听时勾）"), advPanel_);
     assignTrack1Check_ = new QCheckBox(QStringLiteral("新建音轨时同时勾选 1 号音轨（默认不勾）"), advPanel_);
     autoEnableOverlayCheck_ = new QCheckBox(QStringLiteral("自动开启 OOPZ 桌面端本地联动"), advPanel_);
     autoHideOverlayCheck_ = new QCheckBox(QStringLiteral("自动隐藏 OOPZ 自带游戏悬浮窗"), advPanel_);
+    aLay->addWidget(companionMinCheck_);
+    aLay->addWidget(webMutePageCheck_);
     aLay->addWidget(assignTrack1Check_);
     aLay->addWidget(autoEnableOverlayCheck_);
     aLay->addWidget(autoHideOverlayCheck_);
@@ -652,7 +660,10 @@ QWidget* OopzDockWidget::BuildSettingsPage() {
     auto bindSave = [this]() { SaveSettingsFromControls(); };
     connect(modeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindSave);
     connect(formatCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindSave);
+    connect(autoLaunchWebCheck_, &QCheckBox::toggled, this, bindSave);
     connect(syncRecCheck_, &QCheckBox::toggled, this, bindSave);
+    connect(companionMinCheck_, &QCheckBox::toggled, this, bindSave);
+    connect(webMutePageCheck_, &QCheckBox::toggled, this, bindSave);
     connect(assignTrack1Check_, &QCheckBox::toggled, this, bindSave);
     connect(autoEnableOverlayCheck_, &QCheckBox::toggled, this, bindSave);
     connect(autoHideOverlayCheck_, &QCheckBox::toggled, this, bindSave);
@@ -719,8 +730,11 @@ void OopzDockWidget::LoadSettingsToControls() {
 
     setComboByData(modeCombo_, static_cast<int>(cfg.captureMode));
     setComboByData(formatCombo_, static_cast<int>(cfg.audioFormat));
+    autoLaunchWebCheck_->setChecked(cfg.autoLaunchWebOnStart);
     syncRecCheck_->setChecked(cfg.syncWithObsRecording);
 
+    companionMinCheck_->setChecked(cfg.companionStartMinimized);
+    webMutePageCheck_->setChecked(cfg.webMuteOriginalPage);
     assignTrack1Check_->setChecked(cfg.autoAssignTrack1Master);
     autoEnableOverlayCheck_->setChecked(cfg.autoEnableDesktopOverlay);
     autoHideOverlayCheck_->setChecked(cfg.autoHideDesktopOverlay);
@@ -764,8 +778,11 @@ void OopzDockWidget::SaveSettingsFromControls() {
 
     cfg.captureMode = static_cast<CaptureMode>(modeCombo_->currentData().toInt());
     cfg.audioFormat = static_cast<AudioFileFormat>(formatCombo_->currentData().toInt());
+    cfg.autoLaunchWebOnStart = autoLaunchWebCheck_->isChecked();
     cfg.syncWithObsRecording = syncRecCheck_->isChecked();
 
+    cfg.companionStartMinimized = companionMinCheck_->isChecked();
+    cfg.webMuteOriginalPage = webMutePageCheck_->isChecked();
     cfg.autoAssignTrack1Master = assignTrack1Check_->isChecked();
     cfg.autoEnableDesktopOverlay = autoEnableOverlayCheck_->isChecked();
     cfg.autoHideDesktopOverlay = autoHideOverlayCheck_->isChecked();
@@ -809,6 +826,16 @@ void OopzDockWidget::OnUiTick() {
     const auto status = hub_->GetSystemStatus();
     const auto members = hub_->GetMembers();
 
+    const auto cfg = config_ ? config_->Get() : PluginConfig{};
+    const bool isCompanion = (cfg.captureMode == CaptureMode::CompanionWebDesktop);
+    const bool isWebPreferred = (cfg.captureMode == CaptureMode::WebOnly || isCompanion);
+
+    if (quickWebBtn_) {
+        quickWebBtn_->setText(isCompanion ? QStringLiteral("录轨小号") : QStringLiteral("网页版"));
+        quickWebBtn_->setToolTip(isCompanion ? QStringLiteral("打开独立登录的录轨小号窗口（已自动静音防回声）")
+                                             : QStringLiteral("打开内置 OOPZ 网页版窗口（多人独立分轨）"));
+    }
+
     // Update top status badge
     if (status.recording.active) {
         statusDot_->setStyleSheet(QStringLiteral("background: #F43F5E; border-radius: 3px;"));
@@ -819,13 +846,14 @@ void OopzDockWidget::OnUiTick() {
         statusBadgeText_->setText(QStringLiteral("模拟 · %1 人").arg(members.size()));
     } else if (status.webBridgeConnected) {
         statusDot_->setStyleSheet(QStringLiteral("background: #22C55E; border-radius: 3px;"));
-        statusBadgeText_->setText(QStringLiteral("网页版 · %1 人").arg(members.size()));
-    } else if (status.desktopWsConnected || status.desktopWasapiActive) {
+        statusBadgeText_->setText(
+            QStringLiteral("%1 · %2 人").arg(isCompanion ? QStringLiteral("小号分轨") : QStringLiteral("网页版")).arg(members.size()));
+    } else if (!isWebPreferred && (status.desktopWsConnected || status.desktopWasapiActive)) {
         statusDot_->setStyleSheet(QStringLiteral("background: #22C55E; border-radius: 3px;"));
         statusBadgeText_->setText(QStringLiteral("桌面端 · %1 人").arg(members.size()));
     } else {
         statusDot_->setStyleSheet(QStringLiteral("background: #64748B; border-radius: 3px;"));
-        statusBadgeText_->setText(QStringLiteral("等待 OOPZ"));
+        statusBadgeText_->setText(isCompanion ? QStringLiteral("待连小号") : QStringLiteral("等待进房"));
     }
 
     // Update channel title (concise so it never clips next to quick pills)
@@ -833,23 +861,30 @@ void OopzDockWidget::OnUiTick() {
         channelTitleLabel_->setText(QStringLiteral("模拟房间 · %1 轨").arg(members.size()));
     } else if (status.webBridgeConnected) {
         const QString ch = status.webChannelName.empty()
-                               ? QStringLiteral("网页版")
+                               ? (isCompanion ? QStringLiteral("小号伴随") : QStringLiteral("网页版"))
                                : QString::fromStdString(status.webChannelName);
         channelTitleLabel_->setText(QStringLiteral("%1 · %2 轨").arg(ch).arg(members.size()));
-    } else if (status.desktopWsConnected || status.desktopWasapiActive) {
+    } else if (!isWebPreferred && (status.desktopWsConnected || status.desktopWasapiActive)) {
         const QString stateTxt = (status.desktopInVoice || status.desktopLocalInVoiceRoom)
                                      ? QStringLiteral("语音中")
                                      : QStringLiteral("桌面端");
         channelTitleLabel_->setText(QStringLiteral("%1 · %2 轨").arg(stateTxt).arg(members.size()));
     } else {
-        channelTitleLabel_->setText(QStringLiteral("语音频道 · 待连接"));
+        channelTitleLabel_->setText(isCompanion ? QStringLiteral("桌面端+小号 · %1 轨").arg(members.size())
+                                                : QStringLiteral("网页版 · %1 轨").arg(members.size()));
     }
 
-    // Only show a clean 1-line hint if we just auto-enabled desktop link while OOPZ was already running
-    const bool needRestartHint =
-        !status.mockActive && !status.webBridgeConnected && !status.cloudApiInVoice &&
-        status.desktopOverlayAutoEnabledPendingRestart && status.desktopWsMessages == 0;
-    if (needRestartHint) {
+    // Contextual 1-line guidance only when not yet connected
+    if (!status.mockActive && !status.webBridgeConnected && isCompanion) {
+        hintBanner_->setText(QStringLiteral(
+            "桌面端正常通话；点击上方「录轨小号」登录小号进入同一频道即可独立分轨"));
+        hintBanner_->show();
+    } else if (!status.mockActive && !status.webBridgeConnected && cfg.captureMode == CaptureMode::WebOnly) {
+        hintBanner_->setText(QStringLiteral(
+            "点击上方「网页版」登录并进入 OOPZ 语音频道，多人同时说话独立分轨"));
+        hintBanner_->show();
+    } else if (!status.mockActive && !status.webBridgeConnected && !status.cloudApiInVoice &&
+               status.desktopOverlayAutoEnabledPendingRestart && status.desktopWsMessages == 0) {
         hintBanner_->setText(QStringLiteral(
             "已自动开启 OOPZ 桌面端联动，重启 OOPZ 后生效（或点上方「网页版」）"));
         hintBanner_->show();
@@ -882,8 +917,13 @@ void OopzDockWidget::OnUiTick() {
     }
     if (openWebSettingsBtn_) {
         const bool webRun = actions_.onIsWebAppRunning && actions_.onIsWebAppRunning();
-        openWebSettingsBtn_->setText(webRun ? QStringLiteral("OOPZ 网页版运行中")
-                                            : QStringLiteral("打开 OOPZ 网页版窗口"));
+        if (isCompanion) {
+            openWebSettingsBtn_->setText(webRun ? QStringLiteral("录轨小号窗口运行中")
+                                                : QStringLiteral("打开录轨小号窗口（独立账号）"));
+        } else {
+            openWebSettingsBtn_->setText(webRun ? QStringLiteral("OOPZ 网页版运行中")
+                                                : QStringLiteral("打开 OOPZ 网页版窗口"));
+        }
     }
 
     // Rebuild card list ONLY if member order/set changed (prevents layout jitter)

@@ -39,6 +39,8 @@ nlohmann::json ConfigManager::ConfigToJson(const PluginConfig& cfg) {
         {"captureMode", static_cast<int>(cfg.captureMode)},
         {"firstRunTracksCreated", cfg.firstRunTracksCreated},
         {"autoAssignTrack1Master", cfg.autoAssignTrack1Master},
+        {"autoLaunchWebOnStart", cfg.autoLaunchWebOnStart},
+        {"companionStartMinimized", cfg.companionStartMinimized},
         {"webMuteOriginalPage", cfg.webMuteOriginalPage},
         {"desktopWsHost", cfg.desktopWsHost},
         {"desktopWsPort", cfg.desktopWsPort},
@@ -100,13 +102,19 @@ PluginConfig ConfigManager::ConfigFromJson(const nlohmann::json& j, const Plugin
     if (j.contains("configSchemaVersion") && j["configSchemaVersion"].is_number_integer()) {
         loadedSchema = j["configSchemaVersion"].get<int>();
     }
-    cfg.configSchemaVersion = 2;
+    cfg.configSchemaVersion = 3;
 
     if (j.contains("captureMode") && j["captureMode"].is_number_integer()) {
-        cfg.captureMode = static_cast<CaptureMode>(std::clamp(j["captureMode"].get<int>(), 0, 3));
+        cfg.captureMode = static_cast<CaptureMode>(std::clamp(j["captureMode"].get<int>(), 0, 4));
+        // Migrate v1/v2 configs that defaulted to AutoWebFirst -> WebOnly (true per-speaker web capture)
+        if (loadedSchema < 3 && cfg.captureMode == CaptureMode::AutoWebFirst) {
+            cfg.captureMode = CaptureMode::WebOnly;
+        }
     }
     readBool("firstRunTracksCreated", cfg.firstRunTracksCreated);
     readBool("autoAssignTrack1Master", cfg.autoAssignTrack1Master);
+    readBool("autoLaunchWebOnStart", cfg.autoLaunchWebOnStart);
+    readBool("companionStartMinimized", cfg.companionStartMinimized);
     readBool("webMuteOriginalPage", cfg.webMuteOriginalPage);
     readStr("desktopWsHost", cfg.desktopWsHost);
     if (j.contains("desktopWsPort") && j["desktopWsPort"].is_number_integer()) {

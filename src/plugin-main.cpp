@@ -164,6 +164,14 @@ void OnObsFrontendEvent(enum obs_frontend_event event, void*) {
                 updated.firstRunTracksCreated = true;
                 g_rt->config->Update(updated, true);
             }
+            // Auto-launch built-in OOPZ Web / Companion window on OBS start when enabled
+            if (cfg.autoLaunchWebOnStart && g_rt->webLauncher) {
+                if (cfg.captureMode == oopz::CaptureMode::WebOnly) {
+                    g_rt->webLauncher->Launch(oopz::WebLaunchProfile::MainWeb, false);
+                } else if (cfg.captureMode == oopz::CaptureMode::CompanionWebDesktop) {
+                    g_rt->webLauncher->Launch(oopz::WebLaunchProfile::Companion, cfg.companionStartMinimized);
+                }
+            }
             break;
         case OBS_FRONTEND_EVENT_RECORDING_STARTED:
             if (cfg.syncWithObsRecording) {
@@ -228,7 +236,7 @@ void ShowOopzDockPanel() {
 } // namespace oopz
 
 bool obs_module_load(void) {
-    blog(LOG_INFO, "[obs-oopz-capture] Loading plugin v1.2.1 (Qt6 Native Dock, OBS 28-33 ABI)...");
+    blog(LOG_INFO, "[obs-oopz-capture] Loading plugin v1.3.0 (Qt6 Native Dock, OBS 28-33 ABI)...");
 
     g_rt = std::make_unique<PluginRuntime>();
     g_rt->config = std::make_unique<oopz::ConfigManager>();
@@ -272,7 +280,17 @@ bool obs_module_load(void) {
 
     oopz::SettingsHostActions actions;
     actions.onLaunchWebApp = []() -> bool {
-        return g_rt && g_rt->webLauncher ? g_rt->webLauncher->Launch() : false;
+        if (!g_rt || !g_rt->webLauncher || !g_rt->config) return false;
+        const auto c = g_rt->config->Get();
+        if (c.captureMode == oopz::CaptureMode::CompanionWebDesktop) {
+            return g_rt->webLauncher->Launch(oopz::WebLaunchProfile::Companion, false);
+        }
+        return g_rt->webLauncher->Launch(oopz::WebLaunchProfile::MainWeb, false);
+    };
+    actions.onLaunchCompanionApp = [](bool minimized) -> bool {
+        return g_rt && g_rt->webLauncher
+                   ? g_rt->webLauncher->Launch(oopz::WebLaunchProfile::Companion, minimized)
+                   : false;
     };
     actions.onStopWebApp = []() {
         if (g_rt && g_rt->webLauncher) g_rt->webLauncher->Stop();

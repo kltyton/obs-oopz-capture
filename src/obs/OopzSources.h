@@ -12,6 +12,7 @@ namespace oopz {
 
 struct SettingsHostActions {
     std::function<bool()> onLaunchWebApp;
+    std::function<bool(bool minimized)> onLaunchCompanionApp;
     std::function<void()> onStopWebApp;
     std::function<bool()> onIsWebAppRunning;
     std::function<void(bool enable)> onToggleMock;

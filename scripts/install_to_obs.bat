@@ -3,7 +3,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 title OBS-OOPZ-Capture 安装程序
 
 echo ============================================================
-echo   OBS-OOPZ-Capture 插件安装程序 (Windows x64)
+echo   OBS-OOPZ-Capture v1.3.0 插件安装程序 (Windows x64)
 echo ============================================================
 echo.
 
@@ -191,6 +191,14 @@ if defined SRC_DATA (
     if errorlevel 1 exit /b 1
 )
 echo   [完成] !BIN_DIR!\obs-oopz-capture.dll
+if exist "%ProgramData%\obs-studio\plugins\obs-oopz-capture" (
+    rmdir /S /Q "%ProgramData%\obs-studio\plugins\obs-oopz-capture" 2>nul
+    if not exist "%ProgramData%\obs-studio\plugins\obs-oopz-capture" (
+        echo   [清理] 已移除旧版全局目录残留，避免版本冲突
+    ) else (
+        echo   [提示] 检测到 %ProgramData%\obs-studio\plugins\obs-oopz-capture 旧版残留，请以管理员身份运行本脚本以清理
+    )
+)
 exit /b 0
 
 :DO_INSTALL_GLOBAL

@@ -143,9 +143,11 @@ void ObsAutoTrackSync::SyncTick() {
         ++remoteCount;
     }
 
-    // 3. If desktop OOPZ audio is active but no remote members received yet,
-    // provide a temporary channel audio track so desktop audio is still audible in OBS immediately.
-    if (remoteCount == 0 && status.desktopWasapiActive && !status.webBridgeConnected && !status.mockActive) {
+    // 3. Only in Desktop/Auto mode (NOT WebOnly/Companion), provide temporary desktop fallback track
+    const bool allowDesktopFallback =
+        (cfg.captureMode == CaptureMode::DesktopOnly || cfg.captureMode == CaptureMode::AutoWebFirst);
+    if (allowDesktopFallback && remoteCount == 0 && status.desktopWasapiActive &&
+        !status.webBridgeConnected && !status.mockActive) {
         DesiredTrack dt;
         dt.memberId = kTrackIdFullMix;
         dt.sourceId = "obs_oopz_mix_source";
@@ -157,7 +159,7 @@ void ObsAutoTrackSync::SyncTick() {
 
     // 4. If user explicitly selected DedicatedOverlapTrack in desktop mode with >= 2 remote teammates,
     // automatically provide the overlap/unassigned OBS source so overlapping speech is NEVER dropped!
-    if (remoteCount >= 2 && cfg.overlapPolicy == OverlapPolicy::DedicatedOverlapTrack &&
+    if (allowDesktopFallback && remoteCount >= 2 && cfg.overlapPolicy == OverlapPolicy::DedicatedOverlapTrack &&
         !status.webBridgeConnected && !status.mockActive) {
         DesiredTrack dt;
         dt.memberId = kTrackIdOverlap;
