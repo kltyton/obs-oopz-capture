@@ -69,6 +69,7 @@ struct SlotBinding {
 };
 
 struct PluginConfig {
+    int configSchemaVersion = 2;
     CaptureMode captureMode = CaptureMode::AutoWebFirst;
     bool firstRunTracksCreated = false;
     bool autoAssignTrack1Master = false;
@@ -83,7 +84,7 @@ struct PluginConfig {
     uint32_t desktopTargetPid = 0; // 0 = auto detect by process name
     bool autoEnableDesktopOverlay = true;
     bool autoHideDesktopOverlay = false;
-    OverlapPolicy overlapPolicy = OverlapPolicy::DedicatedOverlapTrack;
+    OverlapPolicy overlapPolicy = OverlapPolicy::DuplicateToSpeakers;
     int desktopTailHoldMs = 350;
     int desktopLookaheadMs = 50;
     std::string selfMemberName;

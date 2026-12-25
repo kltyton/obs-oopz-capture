@@ -35,6 +35,7 @@ nlohmann::json ConfigManager::ConfigToJson(const PluginConfig& cfg) {
     }
 
     return nlohmann::json{
+        {"configSchemaVersion", cfg.configSchemaVersion},
         {"captureMode", static_cast<int>(cfg.captureMode)},
         {"firstRunTracksCreated", cfg.firstRunTracksCreated},
         {"autoAssignTrack1Master", cfg.autoAssignTrack1Master},
@@ -95,6 +96,12 @@ PluginConfig ConfigManager::ConfigFromJson(const nlohmann::json& j, const Plugin
         if (j.contains(key) && j[key].is_string()) dst = j[key].get<std::string>();
     };
 
+    int loadedSchema = 1;
+    if (j.contains("configSchemaVersion") && j["configSchemaVersion"].is_number_integer()) {
+        loadedSchema = j["configSchemaVersion"].get<int>();
+    }
+    cfg.configSchemaVersion = 2;
+
     if (j.contains("captureMode") && j["captureMode"].is_number_integer()) {
         cfg.captureMode = static_cast<CaptureMode>(std::clamp(j["captureMode"].get<int>(), 0, 3));
     }
@@ -113,6 +120,11 @@ PluginConfig ConfigManager::ConfigFromJson(const nlohmann::json& j, const Plugin
     readBool("autoHideDesktopOverlay", cfg.autoHideDesktopOverlay);
     if (j.contains("overlapPolicy") && j["overlapPolicy"].is_number_integer()) {
         cfg.overlapPolicy = static_cast<OverlapPolicy>(std::clamp(j["overlapPolicy"].get<int>(), 0, 2));
+        // Migrate v1 configs whose default DedicatedOverlapTrack had no OBS overlap source
+        // to DuplicateToSpeakers so multi-speaker overlap never drops audio in OBS.
+        if (loadedSchema < 2 && cfg.overlapPolicy == OverlapPolicy::DedicatedOverlapTrack) {
+            cfg.overlapPolicy = OverlapPolicy::DuplicateToSpeakers;
+        }
     }
     readInt("desktopTailHoldMs", 0, 2000, cfg.desktopTailHoldMs);
     readInt("desktopLookaheadMs", 0, 300, cfg.desktopLookaheadMs);

@@ -13,6 +13,21 @@
 int main() {
     using namespace oopz;
 
+    // 0. Verify default overlap policy is DuplicateToSpeakers (zero silent drops in OBS)
+    // and legacy v1 configs migrate from DedicatedOverlapTrack -> DuplicateToSpeakers
+    {
+        PluginConfig defCfg;
+        ASSERT_TRUE(defCfg.overlapPolicy == OverlapPolicy::DuplicateToSpeakers);
+
+        ConfigManager migMgr;
+        migMgr.UpdateFromJson(nlohmann::json{{"overlapPolicy", 0}}, false); // legacy v1 without schema version
+        ASSERT_TRUE(migMgr.Get().overlapPolicy == OverlapPolicy::DuplicateToSpeakers);
+
+        // Explicit v2 user selection of DedicatedOverlapTrack is preserved
+        migMgr.UpdateFromJson(nlohmann::json{{"configSchemaVersion", 2}, {"overlapPolicy", 0}}, false);
+        ASSERT_TRUE(migMgr.Get().overlapPolicy == OverlapPolicy::DedicatedOverlapTrack);
+    }
+
     // 1. Parse OOPZ desktop local WebSocket JSON
     const std::string sampleJson = R"({
         "cmd": "members",
@@ -31,14 +46,13 @@ int main() {
     ASSERT_TRUE(parsed[0].name == "张三" && parsed[0].talking && !parsed[0].muted);
     ASSERT_TRUE(parsed[1].name == "李四" && !parsed[1].talking && parsed[1].muted);
 
-    // 2. Test DesktopSmartRouter single-speaker, self-filter, and overlap policies
+    // 2. Test DesktopSmartRouter single-speaker, self-filter, overlap policies, and talking-flag lag
     ConfigManager cfgMgr;
     PluginConfig cfg = cfgMgr.Get();
     cfg.captureMode = CaptureMode::DesktopOnly;
     cfg.desktopLookaheadMs = 0;
     cfg.desktopTailHoldMs = 0;
     cfg.selfMemberName = "我自己";
-    cfg.overlapPolicy = OverlapPolicy::DedicatedOverlapTrack;
     cfgMgr.Update(cfg, false);
 
     MemberAudioHub hub(cfgMgr);
@@ -60,24 +74,35 @@ int main() {
     ASSERT_TRUE(framesByTrack[kTrackIdFullMix] == kFrameBlockSamples);
     ASSERT_TRUE(framesByTrack.count(kTrackIdOverlap) == 0);
 
-    // Case B: 张三 + 李四 talking simultaneously -> DedicatedOverlapTrack
+    // Case B (DEFAULT DuplicateToSpeakers): 张三 + 李四 talking simultaneously -> BOTH receive audio (no silent drop!)
     framesByTrack.clear();
     parsed[1].talking = true;
     router.OnMembersUpdated(parsed, now + 20'000'000ull);
     router.ProcessAudio48kStereo(tone.data(), kFrameBlockSamples, now + 20'000'000ull);
+    ASSERT_TRUE(framesByTrack["desktop_张三"] == kFrameBlockSamples);
+    ASSERT_TRUE(framesByTrack["desktop_李四"] == kFrameBlockSamples);
+
+    // Case C: Brief talking-flag lag (all talking=false while audio is present) -> still delivers audio, never silent drop
+    framesByTrack.clear();
+    parsed[0].talking = false;
+    parsed[1].talking = false;
+    router.OnMembersUpdated(parsed, now + 30'000'000ull);
+    router.ProcessAudio48kStereo(tone.data(), kFrameBlockSamples, now + 30'000'000ull);
+    ASSERT_TRUE(framesByTrack["desktop_张三"] == kFrameBlockSamples);
+
+    // Case D: Explicit DedicatedOverlapTrack -> routed to kTrackIdOverlap
+    cfg.overlapPolicy = OverlapPolicy::DedicatedOverlapTrack;
+    cfgMgr.Update(cfg, false);
+    framesByTrack.clear();
+    parsed[0].talking = true;
+    parsed[1].talking = true;
+    router.OnMembersUpdated(parsed, now + 40'000'000ull);
+    router.ProcessAudio48kStereo(tone.data(), kFrameBlockSamples, now + 40'000'000ull);
     ASSERT_TRUE(framesByTrack[kTrackIdOverlap] == kFrameBlockSamples);
     ASSERT_TRUE(framesByTrack.count("desktop_张三") == 0);
     ASSERT_TRUE(framesByTrack.count("desktop_李四") == 0);
 
-    // Case C: Switch to DuplicateToSpeakers -> both 张三 and 李四 receive the frame
-    cfg.overlapPolicy = OverlapPolicy::DuplicateToSpeakers;
-    cfgMgr.Update(cfg, false);
-    framesByTrack.clear();
-    router.ProcessAudio48kStereo(tone.data(), kFrameBlockSamples, now + 40'000'000ull);
-    ASSERT_TRUE(framesByTrack["desktop_张三"] == kFrameBlockSamples);
-    ASSERT_TRUE(framesByTrack["desktop_李四"] == kFrameBlockSamples);
-
-    // Case D: Switch to PrimarySpeakerOnly -> 张三 started earlier, only 张三 gets it
+    // Case E: Switch to PrimarySpeakerOnly -> 张三 started earlier, only 张三 gets it
     cfg.overlapPolicy = OverlapPolicy::PrimarySpeakerOnly;
     cfgMgr.Update(cfg, false);
     framesByTrack.clear();

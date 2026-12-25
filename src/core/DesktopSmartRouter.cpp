@@ -14,6 +14,9 @@ void DesktopSmartRouter::Reset() {
     partialStereo_.clear();
     lookaheadQueue_.clear();
     prevActiveTargets_.clear();
+    lastSpeakerId_.clear();
+    lastSpeakerName_.clear();
+    lastSpeakerNs_ = 0;
 }
 
 void DesktopSmartRouter::OnMembersUpdated(const std::vector<MemberInfo>& members, uint64_t timestampNs) {
@@ -41,9 +44,16 @@ void DesktopSmartRouter::OnMembersUpdated(const std::vector<MemberInfo>& members
         }
     }
 
-    for (auto& [id, st] : speakers_) {
-        if (present.find(id) == present.end()) {
-            st.currentlyTalking = false;
+    for (auto it = speakers_.begin(); it != speakers_.end();) {
+        if (present.find(it->first) == present.end()) {
+            if (it->first == lastSpeakerId_) {
+                lastSpeakerId_.clear();
+                lastSpeakerName_.clear();
+                lastSpeakerNs_ = 0;
+            }
+            it = speakers_.erase(it);
+        } else {
+            ++it;
         }
     }
 }
@@ -88,9 +98,11 @@ void DesktopSmartRouter::RouteBlockLocked(const PendingBlock& block, const Plugi
                                      block.stereo.data(), kFrameBlockSamples, block.timestampNs);
 
     // Collect currently active remote speakers (including tail-hold window)
+    std::vector<const SpeakerTrackState*> allRemote;
     std::vector<const SpeakerTrackState*> active;
     for (const auto& [id, st] : speakers_) {
         if (st.isSelf) continue;
+        allRemote.push_back(&st);
         const bool inTail = (st.lastTalkSeenNs > 0) && (nowNs >= st.lastTalkSeenNs) &&
                             ((nowNs - st.lastTalkSeenNs) <= tailHoldNs);
         if (st.currentlyTalking || inTail) {
@@ -114,15 +126,39 @@ void DesktopSmartRouter::RouteBlockLocked(const PendingBlock& block, const Plugi
             if (a > peak) peak = a;
         }
         if (peak > 0.0005f) {
-            nextActive[kTrackIdUnassigned] = true;
-            ApplyAntiClickAndEmit(kTrackIdUnassigned, "Unassigned", block.stereo, block.timestampNs, true);
+            if (allRemote.size() == 1) {
+                // Only 1 remote teammate in room -> never drop audio due to 10274 talking-flag lag
+                const auto* sp = allRemote[0];
+                nextActive[sp->id] = true;
+                ApplyAntiClickAndEmit(sp->id, sp->name, block.stereo, block.timestampNs, false);
+            } else if (!lastSpeakerId_.empty() && speakers_.count(lastSpeakerId_) > 0 &&
+                       nowNs >= lastSpeakerNs_ && (nowNs - lastSpeakerNs_) <= 2'500'000'000ull) {
+                // Bridge brief talking-flag dips cleanly to the most recent speaker
+                nextActive[lastSpeakerId_] = true;
+                ApplyAntiClickAndEmit(lastSpeakerId_, lastSpeakerName_, block.stereo, block.timestampNs, false);
+            } else if (cfg.overlapPolicy == OverlapPolicy::DuplicateToSpeakers && !allRemote.empty()) {
+                // Prevent black-hole audio drops during the initial 100-300ms before 10274 flips talking=true
+                for (const auto* sp : allRemote) {
+                    nextActive[sp->id] = true;
+                    ApplyAntiClickAndEmit(sp->id, sp->name, block.stereo, block.timestampNs, false);
+                }
+            } else {
+                nextActive[kTrackIdUnassigned] = true;
+                ApplyAntiClickAndEmit(kTrackIdUnassigned, "Unassigned", block.stereo, block.timestampNs, true);
+            }
         }
     } else if (active.size() == 1) {
         const auto* sp = active[0];
+        lastSpeakerId_ = sp->id;
+        lastSpeakerName_ = sp->name;
+        lastSpeakerNs_ = nowNs;
         nextActive[sp->id] = true;
         ApplyAntiClickAndEmit(sp->id, sp->name, block.stereo, block.timestampNs, false);
     } else {
         // Multi-speaker overlap (>= 2 speakers)
+        lastSpeakerId_ = active[0]->id;
+        lastSpeakerName_ = active[0]->name;
+        lastSpeakerNs_ = nowNs;
         switch (cfg.overlapPolicy) {
             case OverlapPolicy::DedicatedOverlapTrack: {
                 nextActive[kTrackIdOverlap] = true;

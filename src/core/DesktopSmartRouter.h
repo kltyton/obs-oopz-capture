@@ -53,6 +53,9 @@ private:
 
     // Track last active target keys to smooth transitions with 5ms fade-in
     std::map<std::string, bool> prevActiveTargets_;
+    std::string lastSpeakerId_;
+    std::string lastSpeakerName_;
+    uint64_t lastSpeakerNs_ = 0;
 };
 
 } // namespace oopz

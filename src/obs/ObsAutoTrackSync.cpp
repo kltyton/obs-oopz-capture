@@ -98,11 +98,14 @@ void ObsAutoTrackSync::SyncTick() {
     const auto status = hub_.GetSystemStatus();
     const auto allMembers = hub_.GetMembers();
 
+    const auto cfg = config_.Get();
+
     struct DesiredTrack {
         std::string memberId;
         std::string sourceId;
         std::string displayName;
-        bool isMixFallback = false;
+        bool isMixSource = false;
+        MixSourceMode mixMode = MixSourceMode::AllMembers;
     };
 
     std::vector<DesiredTrack> desired;
@@ -140,14 +143,28 @@ void ObsAutoTrackSync::SyncTick() {
         ++remoteCount;
     }
 
-    // 3. If desktop OOPZ audio is active but no remote members received yet (e.g., overlay not enabled),
+    // 3. If desktop OOPZ audio is active but no remote members received yet,
     // provide a temporary channel audio track so desktop audio is still audible in OBS immediately.
     if (remoteCount == 0 && status.desktopWasapiActive && !status.webBridgeConnected && !status.mockActive) {
         DesiredTrack dt;
         dt.memberId = kTrackIdFullMix;
         dt.sourceId = "obs_oopz_mix_source";
         dt.displayName = "OOPZ - 语音频道";
-        dt.isMixFallback = true;
+        dt.isMixSource = true;
+        dt.mixMode = MixSourceMode::AllMembers;
+        desired.push_back(std::move(dt));
+    }
+
+    // 4. If user explicitly selected DedicatedOverlapTrack in desktop mode with >= 2 remote teammates,
+    // automatically provide the overlap/unassigned OBS source so overlapping speech is NEVER dropped!
+    if (remoteCount >= 2 && cfg.overlapPolicy == OverlapPolicy::DedicatedOverlapTrack &&
+        !status.webBridgeConnected && !status.mockActive) {
+        DesiredTrack dt;
+        dt.memberId = kTrackIdOverlap;
+        dt.sourceId = "obs_oopz_mix_source";
+        dt.displayName = "OOPZ - 多人叠麦";
+        dt.isMixSource = true;
+        dt.mixMode = MixSourceMode::OverlapAndUnassigned;
         desired.push_back(std::move(dt));
     }
 
@@ -160,7 +177,6 @@ void ObsAutoTrackSync::SyncTick() {
         if (!e.memberId.empty()) existingById[e.memberId] = e;
     }
 
-    const auto cfg = config_.Get();
     const uint64_t nowMs = NowMs();
     std::set<std::string> desiredIds;
 
@@ -193,8 +209,8 @@ void ObsAutoTrackSync::SyncTick() {
         obs_data_t* s = obs_data_create();
         obs_data_set_bool(s, "oopz_managed", true);
         obs_data_set_string(s, "oopz_member_id", dt.memberId.c_str());
-        if (dt.isMixFallback) {
-            obs_data_set_int(s, "mix_mode", static_cast<int>(MixSourceMode::AllMembers));
+        if (dt.isMixSource) {
+            obs_data_set_int(s, "mix_mode", static_cast<int>(dt.mixMode));
             obs_data_set_double(s, "gain_db", 0.0);
         } else {
             obs_data_set_int(s, "bind_mode", 1); // ByMemberKey (exact memberId!)

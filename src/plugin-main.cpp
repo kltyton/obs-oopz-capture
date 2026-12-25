@@ -228,7 +228,7 @@ void ShowOopzDockPanel() {
 } // namespace oopz
 
 bool obs_module_load(void) {
-    blog(LOG_INFO, "[obs-oopz-capture] Loading plugin v1.2.0 (Qt6 Native Dock, OBS 28-33 ABI)...");
+    blog(LOG_INFO, "[obs-oopz-capture] Loading plugin v1.2.1 (Qt6 Native Dock, OBS 28-33 ABI)...");
 
     g_rt = std::make_unique<PluginRuntime>();
     g_rt->config = std::make_unique<oopz::ConfigManager>();

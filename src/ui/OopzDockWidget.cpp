@@ -434,8 +434,8 @@ QWidget* OopzDockWidget::BuildSettingsPage() {
 
     aLay->addWidget(MakeFieldLabel(QStringLiteral("桌面端多人同时说话策略"), advPanel_));
     overlapCombo_ = new QComboBox(advPanel_);
-    overlapCombo_->addItem(QStringLiteral("独立叠麦轨（推荐）"), static_cast<int>(OverlapPolicy::DedicatedOverlapTrack));
-    overlapCombo_->addItem(QStringLiteral("同时写入发言双方"), static_cast<int>(OverlapPolicy::DuplicateToSpeakers));
+    overlapCombo_->addItem(QStringLiteral("同时写入发言双方（推荐，不漏音）"), static_cast<int>(OverlapPolicy::DuplicateToSpeakers));
+    overlapCombo_->addItem(QStringLiteral("独立叠麦轨（自动新建叠麦音轨）"), static_cast<int>(OverlapPolicy::DedicatedOverlapTrack));
     overlapCombo_->addItem(QStringLiteral("保留先开口主发言人"), static_cast<int>(OverlapPolicy::PrimarySpeakerOnly));
     aLay->addWidget(overlapCombo_);
 
