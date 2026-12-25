@@ -2,6 +2,8 @@
 
 #include <QDir>
 #include <QHBoxLayout>
+#include <QMetaObject>
+#include <QPointer>
 #include <QScrollArea>
 #include <QStandardPaths>
 
@@ -9,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <thread>
 
 namespace oopz {
 
@@ -404,6 +407,13 @@ QWidget* OopzDockWidget::BuildSettingsPage() {
     aLay->setContentsMargins(12, 12, 12, 12);
     aLay->setSpacing(9);
 
+    assignTrack1Check_ = new QCheckBox(QStringLiteral("新建音轨时同时勾选 1 号音轨（默认不勾）"), advPanel_);
+    autoEnableOverlayCheck_ = new QCheckBox(QStringLiteral("自动开启 OOPZ 桌面端本地联动"), advPanel_);
+    autoHideOverlayCheck_ = new QCheckBox(QStringLiteral("自动隐藏 OOPZ 自带游戏悬浮窗"), advPanel_);
+    aLay->addWidget(assignTrack1Check_);
+    aLay->addWidget(autoEnableOverlayCheck_);
+    aLay->addWidget(autoHideOverlayCheck_);
+
     aLay->addWidget(MakeFieldLabel(QStringLiteral("桌面端进程名"), advPanel_));
     processCombo_ = new QComboBox(advPanel_);
     processCombo_->setEditable(true);
@@ -472,6 +482,139 @@ QWidget* OopzDockWidget::BuildSettingsPage() {
     aLay->addWidget(exportJsonCheck_);
     aLay->addWidget(writeChaptersCheck_);
 
+    // Optional Cloud Account / Token section (inside Advanced)
+    auto* sep = new QFrame(advPanel_);
+    sep->setFrameShape(QFrame::HLine);
+    sep->setStyleSheet(QStringLiteral("background: #282A32; max-height: 1px; border: none; margin: 4px 0;"));
+    aLay->addWidget(sep);
+
+    cloudEnableCheck_ = new QCheckBox(QStringLiteral("启用 OOPZ 账号 / Token 云端同步（可选）"), advPanel_);
+    aLay->addWidget(cloudEnableCheck_);
+
+    cloudAuthModeCombo_ = new QComboBox(advPanel_);
+    cloudAuthModeCombo_->addItem(QStringLiteral("账号密码登录（手机号 + 密码）"), 0);
+    cloudAuthModeCombo_->addItem(QStringLiteral("直接填入 Token / UID"), 1);
+    aLay->addWidget(cloudAuthModeCombo_);
+
+    // Password login sub-box
+    cloudPasswordBox_ = new QWidget(advPanel_);
+    auto* pwLay = new QVBoxLayout(cloudPasswordBox_);
+    pwLay->setContentsMargins(0, 0, 0, 0);
+    pwLay->setSpacing(6);
+    cloudPhoneEdit_ = new QLineEdit(cloudPasswordBox_);
+    cloudPhoneEdit_->setPlaceholderText(QStringLiteral("OOPZ 登录手机号"));
+    pwLay->addWidget(cloudPhoneEdit_);
+    cloudPasswordEdit_ = new QLineEdit(cloudPasswordBox_);
+    cloudPasswordEdit_->setEchoMode(QLineEdit::Password);
+    cloudPasswordEdit_->setPlaceholderText(QStringLiteral("登录密码（本机 DPAPI 加密保存）"));
+    pwLay->addWidget(cloudPasswordEdit_);
+    cloudLoginBtn_ = new QPushButton(QStringLiteral("账号登录并连接"), cloudPasswordBox_);
+    cloudLoginBtn_->setObjectName(QStringLiteral("oopzSecondaryBtn"));
+    cloudLoginBtn_->setCursor(Qt::PointingHandCursor);
+    pwLay->addWidget(cloudLoginBtn_);
+    aLay->addWidget(cloudPasswordBox_);
+
+    // Direct Token sub-box
+    cloudTokenBox_ = new QWidget(advPanel_);
+    cloudTokenBox_->hide();
+    auto* tkLay = new QVBoxLayout(cloudTokenBox_);
+    tkLay->setContentsMargins(0, 0, 0, 0);
+    tkLay->setSpacing(6);
+    cloudTokenEdit_ = new QLineEdit(cloudTokenBox_);
+    cloudTokenEdit_->setEchoMode(QLineEdit::Password);
+    cloudTokenEdit_->setPlaceholderText(QStringLiteral("JWT Token (Oopz-Signature)"));
+    tkLay->addWidget(cloudTokenEdit_);
+    cloudUidEdit_ = new QLineEdit(cloudTokenBox_);
+    cloudUidEdit_->setPlaceholderText(QStringLiteral("用户 UID (Oopz-Person)"));
+    tkLay->addWidget(cloudUidEdit_);
+    cloudDeviceIdEdit_ = new QLineEdit(cloudTokenBox_);
+    cloudDeviceIdEdit_->setPlaceholderText(QStringLiteral("Device ID（留空自动生成）"));
+    tkLay->addWidget(cloudDeviceIdEdit_);
+    cloudBaseUrlEdit_ = new QLineEdit(cloudTokenBox_);
+    cloudBaseUrlEdit_->setPlaceholderText(QStringLiteral("网关地址，默认 https://gateway.oopz.cn"));
+    tkLay->addWidget(cloudBaseUrlEdit_);
+    cloudPrivateKeyEdit_ = new QLineEdit(cloudTokenBox_);
+    cloudPrivateKeyEdit_->setEchoMode(QLineEdit::Password);
+    cloudPrivateKeyEdit_->setPlaceholderText(QStringLiteral("自定义签名私钥 PEM（一般留空即可）"));
+    tkLay->addWidget(cloudPrivateKeyEdit_);
+    cloudTokenConnectBtn_ = new QPushButton(QStringLiteral("验证并连接 Token"), cloudTokenBox_);
+    cloudTokenConnectBtn_->setObjectName(QStringLiteral("oopzSecondaryBtn"));
+    cloudTokenConnectBtn_->setCursor(Qt::PointingHandCursor);
+    tkLay->addWidget(cloudTokenConnectBtn_);
+    aLay->addWidget(cloudTokenBox_);
+
+    auto* cloudActionRow = new QHBoxLayout();
+    cloudActionRow->setSpacing(8);
+    cloudStatusLabel_ = new QLabel(QStringLiteral("云端状态：未启用"), advPanel_);
+    cloudStatusLabel_->setWordWrap(true);
+    cloudStatusLabel_->setStyleSheet(QStringLiteral("color: #8E9297; font-size: 11px; background: transparent;"));
+    cloudActionRow->addWidget(cloudStatusLabel_, 1);
+    cloudClearBtn_ = new QPushButton(QStringLiteral("清除凭据"), advPanel_);
+    cloudClearBtn_->setObjectName(QStringLiteral("oopzPillBtn"));
+    cloudClearBtn_->setCursor(Qt::PointingHandCursor);
+    cloudActionRow->addWidget(cloudClearBtn_);
+    aLay->addLayout(cloudActionRow);
+
+    connect(cloudAuthModeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        cloudPasswordBox_->setVisible(idx == 0);
+        cloudTokenBox_->setVisible(idx == 1);
+    });
+
+    connect(cloudLoginBtn_, &QPushButton::clicked, this, [this]() {
+        if (!actions_.onCloudPasswordLogin) return;
+        const std::string phone = cloudPhoneEdit_->text().trimmed().toStdString();
+        const std::string pwd = cloudPasswordEdit_->text().toStdString();
+        cloudLoginBtn_->setEnabled(false);
+        cloudLoginBtn_->setText(QStringLiteral("正在登录..."));
+        QPointer<OopzDockWidget> selfPtr(this);
+        auto fn = actions_.onCloudPasswordLogin;
+        std::thread([selfPtr, fn, phone, pwd]() {
+            const auto res = fn(phone, pwd);
+            QMetaObject::invokeMethod(selfPtr, [selfPtr, res]() {
+                if (!selfPtr) return;
+                selfPtr->cloudLoginBtn_->setEnabled(true);
+                selfPtr->cloudLoginBtn_->setText(QStringLiteral("账号登录并连接"));
+                if (res.ok) {
+                    selfPtr->LoadSettingsToControls();
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
+    });
+
+    connect(cloudTokenConnectBtn_, &QPushButton::clicked, this, [this]() {
+        if (!actions_.onCloudTokenConnect) return;
+        const std::string tok = cloudTokenEdit_->text().trimmed().toStdString();
+        const std::string uid = cloudUidEdit_->text().trimmed().toStdString();
+        const std::string dev = cloudDeviceIdEdit_->text().trimmed().toStdString();
+        const std::string pem = cloudPrivateKeyEdit_->text().trimmed().toStdString();
+        const std::string url = cloudBaseUrlEdit_->text().trimmed().toStdString();
+        cloudTokenConnectBtn_->setEnabled(false);
+        cloudTokenConnectBtn_->setText(QStringLiteral("正在验证..."));
+        QPointer<OopzDockWidget> selfPtr(this);
+        auto fn = actions_.onCloudTokenConnect;
+        std::thread([selfPtr, fn, tok, uid, dev, pem, url]() {
+            const auto res = fn(tok, uid, dev, pem, url);
+            QMetaObject::invokeMethod(selfPtr, [selfPtr, res]() {
+                if (!selfPtr) return;
+                selfPtr->cloudTokenConnectBtn_->setEnabled(true);
+                selfPtr->cloudTokenConnectBtn_->setText(QStringLiteral("验证并连接 Token"));
+                if (res.ok) {
+                    selfPtr->LoadSettingsToControls();
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
+    });
+
+    connect(cloudClearBtn_, &QPushButton::clicked, this, [this]() {
+        if (actions_.onCloudClearCredentials) actions_.onCloudClearCredentials();
+        LoadSettingsToControls();
+    });
+
+    auto* sep2 = new QFrame(advPanel_);
+    sep2->setFrameShape(QFrame::HLine);
+    sep2->setStyleSheet(QStringLiteral("background: #282A32; max-height: 1px; border: none; margin: 4px 0;"));
+    aLay->addWidget(sep2);
+
     auto* toolsRow = new QHBoxLayout();
     toolsRow->setSpacing(8);
     manualRecBtn_ = new QPushButton(QStringLiteral("手动开始录轨"), advPanel_);
@@ -510,6 +653,10 @@ QWidget* OopzDockWidget::BuildSettingsPage() {
     connect(modeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindSave);
     connect(formatCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindSave);
     connect(syncRecCheck_, &QCheckBox::toggled, this, bindSave);
+    connect(assignTrack1Check_, &QCheckBox::toggled, this, bindSave);
+    connect(autoEnableOverlayCheck_, &QCheckBox::toggled, this, bindSave);
+    connect(autoHideOverlayCheck_, &QCheckBox::toggled, this, bindSave);
+    connect(cloudEnableCheck_, &QCheckBox::toggled, this, bindSave);
     connect(processCombo_, &QComboBox::currentTextChanged, this, bindSave);
     connect(portSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, bindSave);
     connect(selfNameEdit_, &QLineEdit::editingFinished, this, bindSave);
@@ -574,6 +721,10 @@ void OopzDockWidget::LoadSettingsToControls() {
     setComboByData(formatCombo_, static_cast<int>(cfg.audioFormat));
     syncRecCheck_->setChecked(cfg.syncWithObsRecording);
 
+    assignTrack1Check_->setChecked(cfg.autoAssignTrack1Master);
+    autoEnableOverlayCheck_->setChecked(cfg.autoEnableDesktopOverlay);
+    autoHideOverlayCheck_->setChecked(cfg.autoHideDesktopOverlay);
+
     processCombo_->setCurrentText(QString::fromStdString(cfg.desktopProcessName));
     portSpin_->setValue(cfg.desktopWsPort);
     selfNameEdit_->setText(QString::fromStdString(cfg.selfMemberName));
@@ -589,6 +740,15 @@ void OopzDockWidget::LoadSettingsToControls() {
     exportJsonCheck_->setChecked(cfg.exportJsonTimeline);
     writeChaptersCheck_->setChecked(cfg.writeObsChapters);
 
+    cloudEnableCheck_->setChecked(cfg.cloudApiEnabled);
+    cloudPhoneEdit_->setText(QString::fromStdString(cfg.cloudPhone));
+    cloudPasswordEdit_->setText(QString::fromStdString(cfg.cloudPassword));
+    cloudTokenEdit_->setText(QString::fromStdString(cfg.cloudJwtToken));
+    cloudUidEdit_->setText(QString::fromStdString(cfg.cloudPersonUid));
+    cloudDeviceIdEdit_->setText(QString::fromStdString(cfg.cloudDeviceId));
+    cloudBaseUrlEdit_->setText(QString::fromStdString(cfg.cloudBaseUrl.empty() ? "https://gateway.oopz.cn" : cfg.cloudBaseUrl));
+    cloudPrivateKeyEdit_->setText(QString::fromStdString(cfg.cloudPrivateKeyPem));
+
     loadingSettings_ = false;
 }
 
@@ -598,10 +758,17 @@ void OopzDockWidget::SaveSettingsFromControls() {
     auto cfg = config_->Get();
     const std::string oldProc = cfg.desktopProcessName;
     const uint16_t oldPort = cfg.desktopWsPort;
+    const bool oldAutoEn = cfg.autoEnableDesktopOverlay;
+    const bool oldAutoHide = cfg.autoHideDesktopOverlay;
+    const bool oldCloudEn = cfg.cloudApiEnabled;
 
     cfg.captureMode = static_cast<CaptureMode>(modeCombo_->currentData().toInt());
     cfg.audioFormat = static_cast<AudioFileFormat>(formatCombo_->currentData().toInt());
     cfg.syncWithObsRecording = syncRecCheck_->isChecked();
+
+    cfg.autoAssignTrack1Master = assignTrack1Check_->isChecked();
+    cfg.autoEnableDesktopOverlay = autoEnableOverlayCheck_->isChecked();
+    cfg.autoHideDesktopOverlay = autoHideOverlayCheck_->isChecked();
 
     const QString procText = processCombo_->currentText().trimmed();
     if (!procText.isEmpty()) cfg.desktopProcessName = procText.toStdString();
@@ -618,12 +785,20 @@ void OopzDockWidget::SaveSettingsFromControls() {
     cfg.exportAudacityLabels = exportAudacityCheck_->isChecked();
     cfg.exportJsonTimeline = exportJsonCheck_->isChecked();
     cfg.writeObsChapters = writeChaptersCheck_->isChecked();
+    cfg.cloudApiEnabled = cloudEnableCheck_->isChecked();
 
     config_->Update(cfg, true);
 
     if ((oldProc != cfg.desktopProcessName || oldPort != cfg.desktopWsPort) &&
         actions_.onRestartDesktopCapture) {
         actions_.onRestartDesktopCapture();
+    }
+    if ((oldAutoEn != cfg.autoEnableDesktopOverlay || oldAutoHide != cfg.autoHideDesktopOverlay) &&
+        actions_.onApplyDesktopOverlayOptions) {
+        actions_.onApplyDesktopOverlayOptions();
+    }
+    if (oldCloudEn != cfg.cloudApiEnabled && actions_.onRestartCloudApi) {
+        actions_.onRestartCloudApi();
     }
 }
 
@@ -670,17 +845,30 @@ void OopzDockWidget::OnUiTick() {
         channelTitleLabel_->setText(QStringLiteral("语音频道 · 待连接"));
     }
 
-    // Update conditional 1-line hint only when desktop OOPZ hasn't sent overlay member list yet
-    const bool needOverlayHint =
-        !status.mockActive && !status.webBridgeConnected &&
-        (status.desktopWasapiActive || status.desktopWsConnected) &&
-        status.desktopWsMessages == 0;
-    if (needOverlayHint) {
+    // Only show a clean 1-line hint if we just auto-enabled desktop link while OOPZ was already running
+    const bool needRestartHint =
+        !status.mockActive && !status.webBridgeConnected && !status.cloudApiInVoice &&
+        status.desktopOverlayAutoEnabledPendingRestart && status.desktopWsMessages == 0;
+    if (needRestartHint) {
         hintBanner_->setText(QStringLiteral(
-            "桌面端未收到成员列表：请在 OOPZ 设置开启「屏幕覆盖」识别队友，或点上方「网页版」"));
+            "已自动开启 OOPZ 桌面端联动，重启 OOPZ 后生效（或点上方「网页版」）"));
         hintBanner_->show();
     } else {
         hintBanner_->hide();
+    }
+
+    if (cloudStatusLabel_) {
+        if (!status.cloudApiLastError.empty()) {
+            cloudStatusLabel_->setText(QStringLiteral("云端错误：%1").arg(QString::fromStdString(status.cloudApiLastError)));
+            cloudStatusLabel_->setStyleSheet(QStringLiteral("color: #F87171; font-size: 11px; background: transparent;"));
+        } else if (status.cloudApiConnected) {
+            cloudStatusLabel_->setText(QString::fromStdString(status.cloudApiStatusText.empty() ? "云端已连接" : status.cloudApiStatusText));
+            cloudStatusLabel_->setStyleSheet(QStringLiteral("color: #22C55E; font-size: 11px; background: transparent;"));
+        } else {
+            cloudStatusLabel_->setText(QStringLiteral("云端状态：%1").arg(
+                QString::fromStdString(status.cloudApiStatusText.empty() ? "未启用" : status.cloudApiStatusText)));
+            cloudStatusLabel_->setStyleSheet(QStringLiteral("color: #8E9297; font-size: 11px; background: transparent;"));
+        }
     }
 
     // Update advanced action buttons text

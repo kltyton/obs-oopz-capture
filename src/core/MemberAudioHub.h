@@ -47,6 +47,9 @@ public:
     void SetWebBridgeStatus(bool connected, bool inVoice, const std::string& channelName, int trackCount);
     void SetDesktopWsStatus(bool connected, bool inVoice, const std::string& lastError, bool incrementMsgCount = false);
     void SetDesktopLocalVoiceState(bool inVoiceRoom);
+    void SetDesktopOverlayPendingRestart(bool pending);
+    void SetCloudApiStatus(bool connected, bool inVoice, const std::string& channelName,
+                           const std::string& statusText, const std::string& lastError);
     void SetAutoDetectedSelfProfile(const std::string& uid, const std::string& name,
                                     const std::string& avatarUrl, const std::string& localAvatarPath = "");
     void SetDesktopWasapiStatus(bool active, uint32_t pid, const std::string& lastError);
@@ -58,6 +61,7 @@ public:
     void UpsertWebTracks(const std::vector<MemberInfo>& members,
                          const std::map<uint16_t, std::string>& webSlotToMemberId);
     void UpsertDesktopMembers(const std::vector<MemberInfo>& members);
+    void UpsertCloudMembers(const std::vector<MemberInfo>& members, const std::string& channelName);
     void UpsertMockMembers(const std::vector<MemberInfo>& members);
 
     // Audio ingress

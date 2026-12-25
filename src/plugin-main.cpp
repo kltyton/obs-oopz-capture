@@ -2,6 +2,7 @@
 #include <obs-frontend-api.h>
 
 #include "capture/DesktopOverlayWsClient.h"
+#include "capture/OopzCloudApiClient.h"
 #include "capture/WasapiMicCapture.h"
 #include "capture/WasapiProcessCapture.h"
 #include "capture/WebAppLauncher.h"
@@ -54,6 +55,7 @@ struct PluginRuntime {
     std::unique_ptr<oopz::MemberAudioHub> hub;
     std::unique_ptr<oopz::DesktopSmartRouter> smartRouter;
     std::unique_ptr<oopz::DesktopOverlayWsClient> desktopWs;
+    std::unique_ptr<oopz::OopzCloudApiClient> cloudApi;
     std::unique_ptr<oopz::WasapiProcessCapture> wasapi;
     std::unique_ptr<oopz::WasapiMicCapture> micCapture;
     std::unique_ptr<oopz::MultiTrackRecorder> recorder;
@@ -226,7 +228,7 @@ void ShowOopzDockPanel() {
 } // namespace oopz
 
 bool obs_module_load(void) {
-    blog(LOG_INFO, "[obs-oopz-capture] Loading plugin v1.1.0 (Qt6 Native Dock, OBS 28-33 ABI)...");
+    blog(LOG_INFO, "[obs-oopz-capture] Loading plugin v1.2.0 (Qt6 Native Dock, OBS 28-33 ABI)...");
 
     g_rt = std::make_unique<PluginRuntime>();
     g_rt->config = std::make_unique<oopz::ConfigManager>();
@@ -236,7 +238,8 @@ bool obs_module_load(void) {
     g_rt->smartRouter = std::make_unique<oopz::DesktopSmartRouter>(*g_rt->config, *g_rt->hub);
     g_rt->recorder = std::make_unique<oopz::MultiTrackRecorder>(*g_rt->config, *g_rt->hub);
     g_rt->mockGen = std::make_unique<oopz::MockSignalGenerator>(*g_rt->hub);
-    g_rt->autoSync = std::make_unique<oopz::ObsAutoTrackSync>(*g_rt->hub);
+    g_rt->autoSync = std::make_unique<oopz::ObsAutoTrackSync>(*g_rt->config, *g_rt->hub);
+    g_rt->cloudApi = std::make_unique<oopz::OopzCloudApiClient>(*g_rt->config, *g_rt->hub);
 
     g_rt->recorder->SetObsChapterCallback([](const std::string& chapterName) {
         TryAddObsChapter(chapterName.c_str());
@@ -299,8 +302,35 @@ bool obs_module_load(void) {
         if (g_rt->desktopWs) g_rt->desktopWs->Restart();
         if (g_rt->wasapi) g_rt->wasapi->Restart();
     };
+    actions.onCloudPasswordLogin = [](const std::string& phone, const std::string& password) -> oopz::CloudLoginResult {
+        if (!g_rt || !g_rt->cloudApi) return {};
+        return g_rt->cloudApi->LoginWithPassword(phone, password);
+    };
+    actions.onCloudTokenConnect = [](const std::string& jwtToken, const std::string& uid,
+                                     const std::string& deviceId, const std::string& privateKeyPem,
+                                     const std::string& baseUrl) -> oopz::CloudLoginResult {
+        if (!g_rt || !g_rt->cloudApi) return {};
+        return g_rt->cloudApi->ConnectWithToken(jwtToken, uid, deviceId, privateKeyPem, baseUrl);
+    };
+    actions.onCloudClearCredentials = []() {
+        if (g_rt && g_rt->cloudApi) g_rt->cloudApi->ClearCredentials();
+    };
+    actions.onRestartCloudApi = []() {
+        if (g_rt && g_rt->cloudApi) g_rt->cloudApi->Restart();
+    };
+    actions.onApplyDesktopOverlayOptions = []() {
+        if (!g_rt || !g_rt->config) return;
+        const auto c = g_rt->config->Get();
+        if (c.autoEnableDesktopOverlay && oopz::DesktopOverlayWsClient::EnsureDesktopOverlayEnabled()) {
+            if (g_rt->hub) g_rt->hub->SetDesktopOverlayPendingRestart(true);
+        }
+        if (c.autoHideDesktopOverlay) {
+            oopz::DesktopOverlayWsClient::HideDesktopOverlayWindowIfRunning();
+        }
+    };
 
     g_rt->desktopWs->Start();
+    g_rt->cloudApi->Start();
     g_rt->wasapi->Start();
     g_rt->micCapture->Start();
 
@@ -332,6 +362,7 @@ void obs_module_unload(void) {
         if (g_rt->webLauncher) g_rt->webLauncher->Stop();
         if (g_rt->micCapture) g_rt->micCapture->Stop();
         if (g_rt->wasapi) g_rt->wasapi->Stop();
+        if (g_rt->cloudApi) g_rt->cloudApi->Stop();
         if (g_rt->desktopWs) g_rt->desktopWs->Stop();
         if (g_rt->webBridge) g_rt->webBridge->Stop();
         g_rt.reset();

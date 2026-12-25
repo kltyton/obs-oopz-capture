@@ -1,5 +1,6 @@
 #pragma once
 
+#include "capture/OopzCloudApiClient.h"
 #include "config/ConfigManager.h"
 #include "core/MemberAudioHub.h"
 
@@ -18,6 +19,13 @@ struct SettingsHostActions {
     std::function<std::vector<ProcessInfoItem>()> onListProcesses;
     std::function<void(const std::string& path)> onOpenFolder;
     std::function<void()> onRestartDesktopCapture;
+    std::function<CloudLoginResult(const std::string& phone, const std::string& password)> onCloudPasswordLogin;
+    std::function<CloudLoginResult(const std::string& jwtToken, const std::string& uid,
+                                   const std::string& deviceId, const std::string& privateKeyPem,
+                                   const std::string& baseUrl)> onCloudTokenConnect;
+    std::function<void()> onCloudClearCredentials;
+    std::function<void()> onRestartCloudApi;
+    std::function<void()> onApplyDesktopOverlayOptions;
 };
 
 void ShowOopzDockPanel();

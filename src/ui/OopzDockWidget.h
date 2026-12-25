@@ -87,6 +87,9 @@ private:
     // Collapsible advanced settings
     QPushButton* advToggleBtn_ = nullptr;
     QWidget* advPanel_ = nullptr;
+    QCheckBox* assignTrack1Check_ = nullptr;
+    QCheckBox* autoEnableOverlayCheck_ = nullptr;
+    QCheckBox* autoHideOverlayCheck_ = nullptr;
     QComboBox* processCombo_ = nullptr;
     QSpinBox* portSpin_ = nullptr;
     QLineEdit* selfNameEdit_ = nullptr;
@@ -100,6 +103,24 @@ private:
     QCheckBox* exportAudacityCheck_ = nullptr;
     QCheckBox* exportJsonCheck_ = nullptr;
     QCheckBox* writeChaptersCheck_ = nullptr;
+
+    // Cloud Account / Token API controls (inside Advanced)
+    QCheckBox* cloudEnableCheck_ = nullptr;
+    QComboBox* cloudAuthModeCombo_ = nullptr;
+    QWidget* cloudPasswordBox_ = nullptr;
+    QLineEdit* cloudPhoneEdit_ = nullptr;
+    QLineEdit* cloudPasswordEdit_ = nullptr;
+    QPushButton* cloudLoginBtn_ = nullptr;
+    QWidget* cloudTokenBox_ = nullptr;
+    QLineEdit* cloudTokenEdit_ = nullptr;
+    QLineEdit* cloudUidEdit_ = nullptr;
+    QLineEdit* cloudDeviceIdEdit_ = nullptr;
+    QLineEdit* cloudBaseUrlEdit_ = nullptr;
+    QLineEdit* cloudPrivateKeyEdit_ = nullptr;
+    QPushButton* cloudTokenConnectBtn_ = nullptr;
+    QPushButton* cloudClearBtn_ = nullptr;
+    QLabel* cloudStatusLabel_ = nullptr;
+
     QPushButton* manualRecBtn_ = nullptr;
     QPushButton* mockToggleBtn_ = nullptr;
 };

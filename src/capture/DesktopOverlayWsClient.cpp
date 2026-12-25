@@ -3,6 +3,8 @@
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
+#include <tlhelp32.h>
 
 #include <chrono>
 #include <cstdio>
@@ -95,6 +97,128 @@ bool DesktopOverlayWsClient::ParseMembersJson(const std::string& jsonText, bool&
     }
 }
 
+namespace {
+
+bool IsHex32(const std::string& s) {
+    if (s.size() != 32) return false;
+    for (char c : s) {
+        const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool UpdateGameOverlayFile(const std::filesystem::path& overlayPath) {
+    std::error_code ec;
+    nlohmann::json j = nlohmann::json::object();
+    if (std::filesystem::is_regular_file(overlayPath, ec)) {
+        try {
+            std::ifstream ifs(overlayPath, std::ios::binary);
+            if (ifs) {
+                auto parsed = nlohmann::json::parse(ifs);
+                if (parsed.is_object()) j = std::move(parsed);
+            }
+        } catch (...) {
+            j = nlohmann::json::object();
+        }
+    }
+
+    const std::string curOpen = j.contains("open_config") && j["open_config"].is_string()
+                                    ? j["open_config"].get<std::string>()
+                                    : "";
+    if (curOpen == "true") {
+        return false; // Already enabled
+    }
+
+    if (!j.contains("config_config") || !j["config_config"].is_string()) {
+        j["config_config"] = "";
+    }
+    j["open_config"] = "true";
+    if (!j.contains("show_all_user_config") || !j["show_all_user_config"].is_string()) {
+        j["show_all_user_config"] = "true";
+    }
+
+    try {
+        auto tmpPath = overlayPath;
+        tmpPath += L".obs_oopz.tmp";
+        {
+            std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+            if (!ofs) return false;
+            ofs << j.dump();
+            ofs.flush();
+            if (!ofs) return false;
+        }
+        std::filesystem::rename(tmpPath, overlayPath, ec);
+        if (ec) {
+            std::filesystem::copy_file(tmpPath, overlayPath,
+                std::filesystem::copy_options::overwrite_existing, ec);
+            std::filesystem::remove(tmpPath, ec);
+            if (ec) return false;
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+BOOL CALLBACK HideOverlayWindowEnum(HWND hwnd, LPARAM lParam) {
+    const DWORD targetPid = static_cast<DWORD>(lParam);
+    DWORD winPid = 0;
+    GetWindowThreadProcessId(hwnd, &winPid);
+    if (winPid == targetPid && IsWindowVisible(hwnd)) {
+        RECT r{};
+        if (GetWindowRect(hwnd, &r)) {
+            if (std::abs(r.left) < 28000 && std::abs(r.top) < 28000) {
+                SetWindowPos(hwnd, nullptr, -32000, -32000, 0, 0,
+                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+    return TRUE;
+}
+
+} // namespace
+
+bool DesktopOverlayWsClient::EnsureDesktopOverlayEnabled() {
+    bool changedAny = false;
+    std::vector<std::filesystem::path> roots;
+    if (const char* appData = std::getenv("APPDATA"); appData && *appData) {
+        roots.push_back(Utf8ToPath(appData) / "oopz");
+    }
+    if (const char* localApp = std::getenv("LOCALAPPDATA"); localApp && *localApp) {
+        roots.push_back(Utf8ToPath(localApp) / "oopz" / "sandbox");
+    }
+
+    std::error_code ec;
+    for (const auto& root : roots) {
+        if (!std::filesystem::is_directory(root, ec)) continue;
+        for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+            if (!entry.is_directory(ec)) continue;
+            const std::string dirName = PathToUtf8(entry.path().filename());
+            if (!IsHex32(dirName)) continue;
+            if (UpdateGameOverlayFile(entry.path() / "game_overlay")) {
+                changedAny = true;
+            }
+        }
+    }
+    return changedAny;
+}
+
+void DesktopOverlayWsClient::HideDesktopOverlayWindowIfRunning() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, L"oopz-overlay2.exe") == 0) {
+                EnumWindows(HideOverlayWindowEnum, static_cast<LPARAM>(pe.th32ProcessID));
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+}
+
 void DesktopOverlayWsClient::RefreshLocalDesktopProfile() {
     const char* appData = std::getenv("APPDATA");
     if (!appData || !*appData) return;
@@ -166,17 +290,32 @@ void DesktopOverlayWsClient::RunLoop() {
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
 
+    if (config_.Get().autoEnableDesktopOverlay) {
+        if (EnsureDesktopOverlayEnabled()) {
+            hub_.SetDesktopOverlayPendingRestart(true);
+        }
+    }
+    if (config_.Get().autoHideDesktopOverlay) {
+        HideDesktopOverlayWindowIfRunning();
+    }
+
     RefreshLocalDesktopProfile();
     auto lastProfileScan = std::chrono::steady_clock::now();
 
     while (running_.load()) {
         reconnectRequested_.store(false);
+        const auto cfg = config_.Get();
         const auto nowTp = std::chrono::steady_clock::now();
         if (nowTp - lastProfileScan >= std::chrono::seconds(4)) {
+            if (cfg.autoEnableDesktopOverlay && EnsureDesktopOverlayEnabled()) {
+                hub_.SetDesktopOverlayPendingRestart(true);
+            }
+            if (cfg.autoHideDesktopOverlay) {
+                HideDesktopOverlayWindowIfRunning();
+            }
             RefreshLocalDesktopProfile();
             lastProfileScan = nowTp;
         }
-        const auto cfg = config_.Get();
 
         // Skip connecting when WebOnly mode is active
         if (cfg.captureMode == CaptureMode::WebOnly) {
@@ -309,6 +448,10 @@ void DesktopOverlayWsClient::RunLoop() {
                 if (err == WSAETIMEDOUT) {
                     const auto t = std::chrono::steady_clock::now();
                     if (t - lastProfileScan >= std::chrono::seconds(4)) {
+                        const auto latestCfg = config_.Get();
+                        if (latestCfg.autoHideDesktopOverlay) {
+                            HideDesktopOverlayWindowIfRunning();
+                        }
                         RefreshLocalDesktopProfile();
                         lastProfileScan = t;
                     }

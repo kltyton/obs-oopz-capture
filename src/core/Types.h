@@ -71,6 +71,7 @@ struct SlotBinding {
 struct PluginConfig {
     CaptureMode captureMode = CaptureMode::AutoWebFirst;
     bool firstRunTracksCreated = false;
+    bool autoAssignTrack1Master = false;
 
     // Web app settings
     bool webMuteOriginalPage = false;
@@ -80,11 +81,23 @@ struct PluginConfig {
     uint16_t desktopWsPort = kDefaultDesktopWsPort;
     std::string desktopProcessName = "oopz.exe";
     uint32_t desktopTargetPid = 0; // 0 = auto detect by process name
+    bool autoEnableDesktopOverlay = true;
+    bool autoHideDesktopOverlay = false;
     OverlapPolicy overlapPolicy = OverlapPolicy::DedicatedOverlapTrack;
     int desktopTailHoldMs = 350;
     int desktopLookaheadMs = 50;
     std::string selfMemberName;
     std::string selfMemberId;
+
+    // Optional Cloud Account / Token API settings (Advanced; secrets encrypted via Windows DPAPI on disk)
+    bool cloudApiEnabled = false;
+    std::string cloudBaseUrl = "https://gateway.oopz.cn";
+    std::string cloudPhone;
+    std::string cloudPassword;
+    std::string cloudPersonUid;
+    std::string cloudDeviceId;
+    std::string cloudJwtToken;
+    std::string cloudPrivateKeyPem;
 
     // Slot bindings
     std::vector<SlotBinding> slotBindings;
@@ -164,12 +177,19 @@ struct SystemStatus {
     bool desktopWsConnected = false;
     bool desktopInVoice = false;
     bool desktopLocalInVoiceRoom = false;
+    bool desktopOverlayAutoEnabledPendingRestart = false;
     uint64_t desktopWsMessages = 0;
     bool desktopWasapiActive = false;
     uint32_t desktopCapturedPid = 0;
     uint64_t desktopWasapiFrames = 0;
     float desktopWasapiPeak = 0.0f;
     std::string desktopLastError;
+
+    bool cloudApiConnected = false;
+    bool cloudApiInVoice = false;
+    std::string cloudApiChannelName;
+    std::string cloudApiStatusText;
+    std::string cloudApiLastError;
 
     std::string selfDetectedName;
     bool webSelfAudioActive = false;

@@ -1,4 +1,5 @@
 #include "config/ConfigManager.h"
+#include "capture/OopzCrypto.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -36,16 +37,27 @@ nlohmann::json ConfigManager::ConfigToJson(const PluginConfig& cfg) {
     return nlohmann::json{
         {"captureMode", static_cast<int>(cfg.captureMode)},
         {"firstRunTracksCreated", cfg.firstRunTracksCreated},
+        {"autoAssignTrack1Master", cfg.autoAssignTrack1Master},
         {"webMuteOriginalPage", cfg.webMuteOriginalPage},
         {"desktopWsHost", cfg.desktopWsHost},
         {"desktopWsPort", cfg.desktopWsPort},
         {"desktopProcessName", cfg.desktopProcessName},
         {"desktopTargetPid", cfg.desktopTargetPid},
+        {"autoEnableDesktopOverlay", cfg.autoEnableDesktopOverlay},
+        {"autoHideDesktopOverlay", cfg.autoHideDesktopOverlay},
         {"overlapPolicy", static_cast<int>(cfg.overlapPolicy)},
         {"desktopTailHoldMs", cfg.desktopTailHoldMs},
         {"desktopLookaheadMs", cfg.desktopLookaheadMs},
         {"selfMemberName", cfg.selfMemberName},
         {"selfMemberId", cfg.selfMemberId},
+        {"cloudApiEnabled", cfg.cloudApiEnabled},
+        {"cloudBaseUrl", cfg.cloudBaseUrl},
+        {"cloudPhone", cfg.cloudPhone},
+        {"cloudPasswordDpapi", OopzCrypto::DpapiProtectToBase64(cfg.cloudPassword)},
+        {"cloudPersonUid", cfg.cloudPersonUid},
+        {"cloudDeviceId", cfg.cloudDeviceId},
+        {"cloudJwtTokenDpapi", OopzCrypto::DpapiProtectToBase64(cfg.cloudJwtToken)},
+        {"cloudPrivateKeyDpapi", OopzCrypto::DpapiProtectToBase64(cfg.cloudPrivateKeyPem)},
         {"slotBindings", slots},
         {"syncWithObsRecording", cfg.syncWithObsRecording},
         {"recordPerMemberFiles", cfg.recordPerMemberFiles},
@@ -87,6 +99,7 @@ PluginConfig ConfigManager::ConfigFromJson(const nlohmann::json& j, const Plugin
         cfg.captureMode = static_cast<CaptureMode>(std::clamp(j["captureMode"].get<int>(), 0, 3));
     }
     readBool("firstRunTracksCreated", cfg.firstRunTracksCreated);
+    readBool("autoAssignTrack1Master", cfg.autoAssignTrack1Master);
     readBool("webMuteOriginalPage", cfg.webMuteOriginalPage);
     readStr("desktopWsHost", cfg.desktopWsHost);
     if (j.contains("desktopWsPort") && j["desktopWsPort"].is_number_integer()) {
@@ -96,6 +109,8 @@ PluginConfig ConfigManager::ConfigFromJson(const nlohmann::json& j, const Plugin
     if (j.contains("desktopTargetPid") && j["desktopTargetPid"].is_number_unsigned()) {
         cfg.desktopTargetPid = j["desktopTargetPid"].get<uint32_t>();
     }
+    readBool("autoEnableDesktopOverlay", cfg.autoEnableDesktopOverlay);
+    readBool("autoHideDesktopOverlay", cfg.autoHideDesktopOverlay);
     if (j.contains("overlapPolicy") && j["overlapPolicy"].is_number_integer()) {
         cfg.overlapPolicy = static_cast<OverlapPolicy>(std::clamp(j["overlapPolicy"].get<int>(), 0, 2));
     }
@@ -103,6 +118,22 @@ PluginConfig ConfigManager::ConfigFromJson(const nlohmann::json& j, const Plugin
     readInt("desktopLookaheadMs", 0, 300, cfg.desktopLookaheadMs);
     readStr("selfMemberName", cfg.selfMemberName);
     readStr("selfMemberId", cfg.selfMemberId);
+
+    readBool("cloudApiEnabled", cfg.cloudApiEnabled);
+    readStr("cloudBaseUrl", cfg.cloudBaseUrl);
+    if (cfg.cloudBaseUrl.empty()) cfg.cloudBaseUrl = "https://gateway.oopz.cn";
+    readStr("cloudPhone", cfg.cloudPhone);
+    readStr("cloudPersonUid", cfg.cloudPersonUid);
+    readStr("cloudDeviceId", cfg.cloudDeviceId);
+    if (j.contains("cloudPasswordDpapi") && j["cloudPasswordDpapi"].is_string()) {
+        cfg.cloudPassword = OopzCrypto::DpapiUnprotectFromBase64(j["cloudPasswordDpapi"].get<std::string>());
+    }
+    if (j.contains("cloudJwtTokenDpapi") && j["cloudJwtTokenDpapi"].is_string()) {
+        cfg.cloudJwtToken = OopzCrypto::DpapiUnprotectFromBase64(j["cloudJwtTokenDpapi"].get<std::string>());
+    }
+    if (j.contains("cloudPrivateKeyDpapi") && j["cloudPrivateKeyDpapi"].is_string()) {
+        cfg.cloudPrivateKeyPem = OopzCrypto::DpapiUnprotectFromBase64(j["cloudPrivateKeyDpapi"].get<std::string>());
+    }
 
     if (j.contains("slotBindings") && j["slotBindings"].is_array()) {
         cfg.slotBindings.clear();

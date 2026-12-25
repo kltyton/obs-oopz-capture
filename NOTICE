@@ -11,9 +11,13 @@ This project includes or takes architectural inspiration from the following open
 
 3. WoaShi/VoicierVoice (https://github.com/WoaShi/VoicierVoice)
    Licensed under the Apache License 2.0.
-   Inspired the browser WebRTC/TRTC/AudioWorklet OOPZ track interception approach
-   and local ephemeral Tampermonkey userscript installation workflow.
+   Inspired the WebRTC/TRTC/AudioWorklet OOPZ web audio track capture approach.
 
 4. Butterfly0v0/oopz-obs-speaking-overlay (https://github.com/Butterfly0v0/oopz-obs-speaking-overlay)
-   Referenced for documenting the OOPZ desktop client read-only local overlay
-   WebSocket protocol (ws://127.0.0.1:10274/).
+   Referenced for documenting the OOPZ desktop client local overlay WebSocket
+   protocol (ws://127.0.0.1:10274/).
+
+5. tangqingfeng7/Oopzbot-SDK (https://github.com/tangqingfeng7/Oopzbot-SDK)
+   Licensed under the MIT License (Copyright (c) 2026 traceck).
+   Referenced for the OOPZ cloud HTTP/WebSocket API protocol, login flow,
+   and request signing specification.

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(obs-oopz-capture VERSION 1.1.0 LANGUAGES CXX)
+project(obs-oopz-capture VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +37,8 @@ add_library(oopz_core STATIC
     src/core/DesktopSmartRouter.cpp
     src/core/MockSignalGenerator.cpp
     src/capture/DesktopOverlayWsClient.cpp
+    src/capture/OopzCrypto.cpp
+    src/capture/OopzCloudApiClient.cpp
     src/capture/WasapiProcessCapture.cpp
     src/capture/WasapiMicCapture.cpp
     src/capture/WebAppLauncher.cpp
@@ -60,6 +62,8 @@ target_link_libraries(oopz_core PUBLIC
     mmdevapi
     ksuser
     bcrypt
+    crypt32
+    winhttp
     psapi
     shell32
 )
@@ -143,4 +147,8 @@ if(BUILD_TESTING)
     add_executable(test_member_hub tests/test_member_hub.cpp)
     target_link_libraries(test_member_hub PRIVATE oopz_core)
     add_test(NAME test_member_hub COMMAND test_member_hub)
+
+    add_executable(test_oopz_crypto tests/test_oopz_crypto.cpp)
+    target_link_libraries(test_oopz_crypto PRIVATE oopz_core)
+    add_test(NAME test_oopz_crypto COMMAND test_oopz_crypto)
 endif()

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "config/ConfigManager.h"
 #include "core/MemberAudioHub.h"
 
 #include <cstdint>
@@ -13,7 +14,7 @@ namespace oopz {
 // automatically named after each player's real OOPZ nickname and routed to separate OBS mixer tracks.
 class ObsAutoTrackSync {
 public:
-    explicit ObsAutoTrackSync(MemberAudioHub& hub);
+    ObsAutoTrackSync(ConfigManager& config, MemberAudioHub& hub);
 
     // Must be called on the OBS UI main thread (e.g. every 500ms).
     void SyncTick();
@@ -22,6 +23,7 @@ public:
     void CleanupLegacyStaticSources();
 
 private:
+    ConfigManager& config_;
     MemberAudioHub& hub_;
     std::map<std::string, uint64_t> missingSinceMs_;
     bool legacyCleaned_ = false;

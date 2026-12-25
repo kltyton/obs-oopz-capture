@@ -167,6 +167,7 @@ void MemberAudioHub::SetDesktopWsStatus(bool connected, bool inVoice,
     status_.desktopInVoice = inVoice;
     if (incrementMsgCount) {
         status_.desktopWsMessages += 1;
+        status_.desktopOverlayAutoEnabledPendingRestart = false;
     }
     if (!lastError.empty() || !connected) {
         status_.desktopLastError = lastError;
@@ -187,6 +188,25 @@ void MemberAudioHub::SetDesktopWsStatus(bool connected, bool inVoice,
 void MemberAudioHub::SetDesktopLocalVoiceState(bool inVoiceRoom) {
     std::lock_guard<std::mutex> lock(mutex_);
     status_.desktopLocalInVoiceRoom = inVoiceRoom;
+}
+
+void MemberAudioHub::SetDesktopOverlayPendingRestart(bool pending) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (status_.desktopWsMessages == 0) {
+        status_.desktopOverlayAutoEnabledPendingRestart = pending;
+    }
+}
+
+void MemberAudioHub::SetCloudApiStatus(bool connected, bool inVoice, const std::string& channelName,
+                                       const std::string& statusText, const std::string& lastError) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    status_.cloudApiConnected = connected;
+    status_.cloudApiInVoice = inVoice;
+    status_.cloudApiChannelName = channelName;
+    if (!statusText.empty() || !lastError.empty()) {
+        status_.cloudApiStatusText = statusText;
+    }
+    status_.cloudApiLastError = lastError;
 }
 
 void MemberAudioHub::SetAutoDetectedSelfProfile(const std::string& uid, const std::string& name,
@@ -375,6 +395,66 @@ void MemberAudioHub::UpsertDesktopMembers(const std::vector<MemberInfo>& members
                                 !status_.webBridgeConnected || !status_.webInVoice)) {
         EmitActiveSpeakersIfChangedLocked(SourceKind::DesktopClient, now);
     }
+}
+
+void MemberAudioHub::UpsertCloudMembers(const std::vector<MemberInfo>& members,
+                                        const std::string& /*channelName*/) {
+    const uint64_t now = NowSteadyNs();
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    // If WebBridge or Desktop 10274 already actively drives members, only enrich avatars/self profile
+    const bool hasRealtimeDesktop = status_.desktopWsConnected && status_.desktopWsMessages > 0;
+    const bool hasRealtimeWeb = status_.webBridgeConnected && (status_.webInVoice || status_.webTrackCount > 0);
+
+    std::set<std::string> seen;
+    for (const auto& incoming : members) {
+        if (incoming.id.empty()) continue;
+        if (incoming.isSelf || IsSelfMatchLocked(incoming.id, incoming.name)) {
+            auto& sm = members_[kTrackIdSelf];
+            if (config_.selfMemberName.empty() && !incoming.name.empty()) sm.name = incoming.name;
+            if (!incoming.avatarUrl.empty()) sm.avatarUrl = incoming.avatarUrl;
+            continue;
+        }
+
+        // Enrich existing member matched by name or id (e.g. desktop_张三 -> add HTTPS avatar)
+        bool enriched = false;
+        for (auto& [eid, em] : members_) {
+            if (eid == kTrackIdSelf) continue;
+            if (eid == incoming.id || (!incoming.name.empty() && em.name == incoming.name)) {
+                if (em.avatarUrl.empty() && !incoming.avatarUrl.empty()) {
+                    em.avatarUrl = incoming.avatarUrl;
+                }
+                if (em.active) enriched = true;
+            }
+        }
+        if (enriched || hasRealtimeWeb || hasRealtimeDesktop) continue;
+
+        const std::string cloudId = "cloud_" + incoming.id;
+        seen.insert(cloudId);
+        auto& m = members_[cloudId];
+        m.id = cloudId;
+        m.name = incoming.name.empty() ? incoming.id : incoming.name;
+        if (!incoming.avatarUrl.empty()) m.avatarUrl = incoming.avatarUrl;
+        m.sourceKind = SourceKind::DesktopClient;
+        m.active = true;
+        m.lastSeenNs = now;
+        m.isSelf = false;
+        auto git = config_.memberGainDb.find(m.id);
+        m.gainDb = (git != config_.memberGainDb.end()) ? git->second : 0.0f;
+        auto mit = config_.memberMuted.find(m.id);
+        m.userMuted = (mit != config_.memberMuted.end()) ? mit->second : false;
+    }
+
+    // Clear stale cloud_* entries when user leaves room or realtime source takes over
+    for (auto it = members_.begin(); it != members_.end();) {
+        if (it->first.rfind("cloud_", 0) == 0 &&
+            (seen.find(it->first) == seen.end() || hasRealtimeWeb || hasRealtimeDesktop)) {
+            it = members_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    RecomputeSlotsLocked();
 }
 
 void MemberAudioHub::UpsertMockMembers(const std::vector<MemberInfo>& members) {

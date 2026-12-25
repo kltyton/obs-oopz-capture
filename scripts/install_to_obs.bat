@@ -113,6 +113,7 @@ for /L %%I in (1,1,!OBS_COUNT!) do (
         call :DO_INSTALL_DIR "!OBS_%%I!"
         if errorlevel 1 goto :ERR_PERM
         goto :DONE_ALL
+call :ENABLE_OOPZ_OVERLAY
     )
 )
 
@@ -123,6 +124,7 @@ goto :SHOW_MENU
 call :DO_INSTALL_GLOBAL
 if errorlevel 1 goto :ERR_PERM
 goto :DONE_ALL
+call :ENABLE_OOPZ_OVERLAY
 
 :DO_ALL_EXIT
 if !OBS_COUNT! EQU 0 goto :SHOW_MENU
@@ -131,6 +133,7 @@ for /L %%I in (1,1,!OBS_COUNT!) do (
     if errorlevel 1 goto :ERR_PERM
 )
 goto :DONE_ALL
+call :ENABLE_OOPZ_OVERLAY
 
 :MANUAL_INPUT
 echo.
@@ -147,16 +150,19 @@ if not exist "!MANUAL_DIR!\bin\64bit\obs64.exe" (
 call :DO_INSTALL_DIR "!MANUAL_DIR!"
 if errorlevel 1 goto :ERR_PERM
 goto :DONE_ALL
+call :ENABLE_OOPZ_OVERLAY
 
 :NON_INTERACTIVE
 if !OBS_COUNT! GEQ 1 (
     call :DO_INSTALL_DIR "!OBS_1!"
     if errorlevel 1 goto :ERR_PERM
     goto :DONE_ALL
+call :ENABLE_OOPZ_OVERLAY
 )
 call :DO_INSTALL_GLOBAL
 if errorlevel 1 goto :ERR_PERM
 goto :DONE_ALL
+call :ENABLE_OOPZ_OVERLAY
 
 :ADD_OBS_CAND
 set "CAND=%~1"
@@ -205,6 +211,7 @@ echo   [完成] !BIN_DIR!\obs-oopz-capture.dll
 exit /b 0
 
 :DONE_ALL
+call :ENABLE_OOPZ_OVERLAY
 echo.
 echo ============================================================
 echo   安装成功！
@@ -230,3 +237,25 @@ echo   2. OBS 仍在运行导致旧 DLL 被占用，请彻底关闭 OBS 后重试。
 echo.
 if /I not "%~1"=="-NonInteractive" pause
 exit /b 2
+
+:ENABLE_OOPZ_OVERLAY
+if not exist "%APPDATA%\oopz" exit /b 0
+for /D %%D in ("%APPDATA%\oopz\*") do (
+    if exist "%%~fD\user_detail_cache_key" (
+        set "OV_FILE=%%~fD\game_overlay"
+        if not exist "!OV_FILE!" (
+            >"!OV_FILE!" echo {"config_config":"","open_config":"true","show_all_user_config":"true"}
+        ) else (
+            find /I "open_config\":\"true" "!OV_FILE!" >nul 2>nul
+            if errorlevel 1 (
+                set "OV_LINE="
+                set /p OV_LINE=<"!OV_FILE!"
+                if defined OV_LINE (
+                    set "OV_LINE=!OV_LINE:"open_config":"false"="open_config":"true"!"
+                    >"!OV_FILE!" echo !OV_LINE!
+                )
+            )
+        )
+    )
+)
+exit /b 0

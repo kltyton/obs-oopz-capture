@@ -28,6 +28,11 @@ public:
     static bool ParseMembersJson(const std::string& jsonText, bool& outInVoice,
                                  std::vector<MemberInfo>& outMembers);
 
+    // Ensures OOPZ desktop local game_overlay has open_config="true" so 127.0.0.1:10274 streams
+    // room members automatically. Returns true if any config file was changed from disabled -> enabled.
+    static bool EnsureDesktopOverlayEnabled();
+    static void HideDesktopOverlayWindowIfRunning();
+
 private:
     void RunLoop();
     void RefreshLocalDesktopProfile();

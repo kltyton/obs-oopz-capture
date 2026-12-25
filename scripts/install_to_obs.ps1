@@ -228,6 +228,31 @@ try {
     foreach ($t in $targets) {
         Install-IntoTarget -SrcDll $SrcDll -SrcData $SrcData -BinDir $t.Bin -DataDir $t.Data
     }
+
+    # Auto-enable OOPZ desktop local data link (game_overlay open_config=true) if OOPZ is installed
+    try {
+        foreach ($oopzRoot in @((Combine-Path $env:APPDATA "oopz"), (Combine-Path $env:LOCALAPPDATA "oopz\sandbox"))) {
+            if (-not (Safe-DirExists $oopzRoot)) { continue }
+            Get-ChildItem -LiteralPath $oopzRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                if ($_.Name -match '^[0-9a-fA-F]{32}$') {
+                    $ovFile = Combine-Path $_.FullName "game_overlay"
+                    $obj = @{ config_config = ""; open_config = "true"; show_all_user_config = "true" }
+                    if (Safe-FileExists $ovFile) {
+                        try {
+                            $parsed = [System.IO.File]::ReadAllText($ovFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                            if ($parsed -and $parsed.open_config -eq "true") { return }
+                            if ($parsed -and $null -ne $parsed.config_config) { $obj.config_config = [string]$parsed.config_config }
+                            if ($parsed -and $null -ne $parsed.show_all_user_config) { $obj.show_all_user_config = [string]$parsed.show_all_user_config }
+                        } catch {}
+                    }
+                    $jsonOut = $obj | ConvertTo-Json -Compress
+                    [System.IO.File]::WriteAllText($ovFile, $jsonOut, (New-Object System.Text.UTF8Encoding($false)))
+                    Write-Host "  [OK] Enabled OOPZ desktop link: $ovFile" -ForegroundColor Green
+                }
+            }
+        }
+    } catch {}
+
     Write-Host ""
     Write-Host "Installation complete. Open OBS Studio to see the OOPZ Voice Tracks dock (or Tools -> OOPZ Voice Tracks Panel)." -ForegroundColor Green
 } catch {

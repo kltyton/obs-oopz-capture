@@ -67,7 +67,8 @@ bool CleanupLegacyEnum(obs_scene_t*, obs_sceneitem_t* item, void*) {
 
 } // namespace
 
-ObsAutoTrackSync::ObsAutoTrackSync(MemberAudioHub& hub) : hub_(hub) {}
+ObsAutoTrackSync::ObsAutoTrackSync(ConfigManager& config, MemberAudioHub& hub)
+    : config_(config), hub_(hub) {}
 
 void ObsAutoTrackSync::CleanupLegacyStaticSources() {
     obs_source_t* sceneSrc = obs_frontend_get_current_scene();
@@ -159,6 +160,7 @@ void ObsAutoTrackSync::SyncTick() {
         if (!e.memberId.empty()) existingById[e.memberId] = e;
     }
 
+    const auto cfg = config_.Get();
     const uint64_t nowMs = NowMs();
     std::set<std::string> desiredIds;
 
@@ -168,11 +170,13 @@ void ObsAutoTrackSync::SyncTick() {
         desiredIds.insert(dt.memberId);
         missingSinceMs_.erase(dt.memberId);
 
-        // Assign OBS audio tracks automatically:
-        // Track 1 (bit 0) = master preview mix;
-        // Dedicated track = Track 2 (idx=0 self), Track 3 (idx=1), Track 4 (idx=2), Track 5 (idx=3), Track 6 (idx>=4)
+        // Assign initial OBS audio track ONLY on newly created sources (never override user's manual checkboxes!):
+        // Dedicated track = Track 2 (idx=0 self), Track 3 (idx=1), Track 4 (idx=2), Track 5 (idx=3), Track 6 (idx>=4).
+        // Only include Track 1 (bit 0) if user explicitly enabled autoAssignTrack1Master in settings.
         const uint32_t dedicatedBit = static_cast<uint32_t>(std::min<size_t>(idx + 1, 5));
-        const uint32_t mixerMask = (1u << 0) | (1u << dedicatedBit);
+        const uint32_t initialMixerMask = cfg.autoAssignTrack1Master
+                                              ? ((1u << 0) | (1u << dedicatedBit))
+                                              : (1u << dedicatedBit);
 
         auto it = existingById.find(dt.memberId);
         if (it != existingById.end()) {
@@ -180,9 +184,8 @@ void ObsAutoTrackSync::SyncTick() {
             if (it->second.currentName != dt.displayName) {
                 obs_source_set_name(it->second.source, dt.displayName.c_str());
             }
-            if (obs_source_get_audio_mixers(it->second.source) != mixerMask) {
-                obs_source_set_audio_mixers(it->second.source, mixerMask);
-            }
+            // Do NOT force-overwrite obs_source_set_audio_mixers on existing sources so user's
+            // manual Track 1-6 checkbox choices in OBS Advanced Audio Properties are always preserved.
             continue;
         }
 
@@ -208,7 +211,6 @@ void ObsAutoTrackSync::SyncTick() {
             if (cs) obs_data_release(cs);
             if (isOurs) {
                 obs_source_update(conflict, s);
-                obs_source_set_audio_mixers(conflict, mixerMask);
                 obs_scene_add(scene, conflict);
                 obs_source_release(conflict);
                 obs_data_release(s);
@@ -220,7 +222,7 @@ void ObsAutoTrackSync::SyncTick() {
 
         obs_source_t* created = obs_source_create(dt.sourceId.c_str(), finalName.c_str(), s, nullptr);
         if (created) {
-            obs_source_set_audio_mixers(created, mixerMask);
+            obs_source_set_audio_mixers(created, initialMixerMask);
             obs_scene_add(scene, created);
             obs_source_release(created);
         }
