@@ -48,7 +48,10 @@ if ($Package) {
     Copy-Item (Join-Path $Root "data\*") $PluginData -Recurse -Force
     Copy-Item (Join-Path $Root "browser-extension") (Join-Path $PluginData "browser-extension") -Recurse -Force
     Copy-Item (Join-Path $Root "browser-extension") (Join-Path $DistRoot "browser-extension") -Recurse -Force
-    Copy-Item (Join-Path $Root "scripts\install_to_obs.ps1") $DistRoot -Force
+    Copy-Item (Join-Path $Root "scripts\install_to_obs.ps1"),
+              (Join-Path $Root "scripts\install_to_obs.bat"),
+              (Join-Path $Root "scripts\uninstall_from_obs.ps1"),
+              (Join-Path $Root "scripts\uninstall_from_obs.bat") $DistRoot -Force
     Copy-Item (Join-Path $Root "README.md"), (Join-Path $Root "LICENSE"), (Join-Path $Root "NOTICE") $DistRoot -Force
 
     $zipPath = Join-Path $Root "dist\obs-oopz-capture-v1.0.0-windows-x64.zip"

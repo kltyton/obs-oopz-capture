@@ -29,9 +29,10 @@
 
 ## 快速安装与使用
 
-### 1. 安装 OBS 插件
-1. 前往 [Releases](https://github.com/kltyton/obs-oopz-capture/releases) 下载最新的 `obs-oopz-capture-v1.0.0-windows-x64.zip` 并解压；
-2. 右键使用 PowerShell 运行解压目录中的 `install_to_obs.ps1`（自动识别标准版与 Steam 版 OBS Studio）；
+### 1. 安装与卸载 OBS 插件
+1. 前往 [Releases](https://github.com/kltyton/obs-oopz-capture/releases) 下载最新的 `obs-oopz-capture-v1.0.0-windows-x64.zip` 并**完整解压**；
+2. 双击运行解压目录中的 **`install_to_obs.bat`**（纯原生 CMD，不依赖 PowerShell；若 OBS 安装在 `C:\Program Files`，请右键选择「以管理员身份运行」），脚本会自动识别标准版与 Steam 版 OBS Studio；如需使用 PowerShell，也可运行 `install_to_obs.ps1`（完整兼容 Windows PowerShell 5.1+）；
+   - 如需卸载，双击运行 **`uninstall_from_obs.bat`**（或 `uninstall_from_obs.ps1`）即可一键清理；
    - 如需手动安装，可将 `obs-plugins/` 与 `data/` 合并复制到你的 OBS Studio 安装目录（或 `%ProgramData%\obs-studio\plugins\obs-oopz-capture\`）；
 3. 重启 OBS Studio，点击顶部菜单 **工具 → OOPZ 多轨捕获控制面板** 打开设置界面。
 
