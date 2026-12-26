@@ -47,6 +47,7 @@ bool MemberAudioHub::IsSelfMatchLocked(const std::string& id, const std::string&
     if (!config_.selfMemberId.empty() && id == config_.selfMemberId) return true;
     if (!config_.selfMemberName.empty() && !name.empty() && name == config_.selfMemberName) return true;
     if (!autoSelfUid_.empty() && id == autoSelfUid_) return true;
+    if (!id.empty() && autoSelfAliases_.count(id) > 0) return true;
     if (!autoSelfName_.empty() && !name.empty() && name == autoSelfName_) return true;
     return false;
 }
@@ -151,6 +152,7 @@ void MemberAudioHub::SetWebBridgeStatus(bool connected, bool inVoice,
     if (!connected) {
         webSlotMap_.clear();
         for (auto& [id, m] : members_) {
+            if (id == kTrackIdSelf) continue;
             if (m.sourceKind == SourceKind::WebBridge) {
                 m.active = false;
                 m.talking = false;
@@ -177,6 +179,7 @@ void MemberAudioHub::SetDesktopWsStatus(bool connected, bool inVoice,
     }
     if (!connected) {
         for (auto& [id, m] : members_) {
+            if (id == kTrackIdSelf) continue;
             if (m.sourceKind == SourceKind::DesktopClient) {
                 m.active = false;
                 m.talking = false;
@@ -212,9 +215,16 @@ void MemberAudioHub::SetCloudApiStatus(bool connected, bool inVoice, const std::
 
 void MemberAudioHub::SetAutoDetectedSelfProfile(const std::string& uid, const std::string& name,
                                                 const std::string& avatarUrl,
-                                                const std::string& localAvatarPath) {
+                                                const std::string& localAvatarPath,
+                                                const std::vector<std::string>& extraAliases) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!uid.empty()) autoSelfUid_ = uid;
+    if (!uid.empty()) {
+        autoSelfUid_ = uid;
+        autoSelfAliases_.insert(uid);
+    }
+    for (const auto& alias : extraAliases) {
+        if (!alias.empty()) autoSelfAliases_.insert(alias);
+    }
     if (!name.empty()) {
         autoSelfName_ = name;
         status_.selfDetectedName = name;
@@ -233,7 +243,16 @@ void MemberAudioHub::SetAutoDetectedSelfProfile(const std::string& uid, const st
     // Deduplicate if a remote entry already existed before self profile was detected
     bool removedAny = false;
     for (auto it = members_.begin(); it != members_.end();) {
-        if (it->first != kTrackIdSelf && IsSelfMatchLocked(it->first, it->second.name)) {
+        bool matchesSelf = (it->first != kTrackIdSelf && IsSelfMatchLocked(it->first, it->second.name));
+        if (!matchesSelf && it->first != kTrackIdSelf) {
+            for (const auto& a : it->second.aliases) {
+                if (IsSelfMatchLocked(a, "")) {
+                    matchesSelf = true;
+                    break;
+                }
+            }
+        }
+        if (matchesSelf) {
             if (sm.avatarUrl.empty() && !it->second.avatarUrl.empty()) sm.avatarUrl = it->second.avatarUrl;
             if (sm.localAvatarPath.empty() && !it->second.localAvatarPath.empty()) sm.localAvatarPath = it->second.localAvatarPath;
             it = members_.erase(it);
@@ -294,26 +313,52 @@ void MemberAudioHub::UpsertWebTracks(const std::vector<MemberInfo>& members,
     std::set<std::string> seen;
     for (const auto& incoming : members) {
         if (incoming.id.empty()) continue;
-        if (incoming.isSelf || IsSelfMatchLocked(incoming.id, incoming.name)) {
+
+        bool matchesSelf = incoming.isSelf || IsSelfMatchLocked(incoming.id, incoming.name);
+        if (!matchesSelf) {
+            for (const auto& alias : incoming.aliases) {
+                if (IsSelfMatchLocked(alias, "")) {
+                    matchesSelf = true;
+                    break;
+                }
+            }
+        }
+        if (matchesSelf) {
             auto& sm = members_[kTrackIdSelf];
+            sm.active = true;
             if (config_.selfMemberName.empty() && !incoming.name.empty()) sm.name = incoming.name;
             if (!incoming.avatarUrl.empty()) sm.avatarUrl = incoming.avatarUrl;
             sm.muted = incoming.muted;
             continue;
         }
+
+        // Seamless alias migration (e.g. numeric Agora pid -> canonical 32-hex OOPZ uid)
+        if (members_.find(incoming.id) == members_.end() && !incoming.aliases.empty()) {
+            for (const auto& alias : incoming.aliases) {
+                if (alias.empty() || alias == incoming.id || alias == kTrackIdSelf) continue;
+                auto oldIt = members_.find(alias);
+                if (oldIt != members_.end() && oldIt->second.sourceKind == SourceKind::WebBridge) {
+                    MemberInfo migrated = std::move(oldIt->second);
+                    migrated.id = incoming.id;
+                    members_.erase(oldIt);
+                    members_[incoming.id] = std::move(migrated);
+                    break;
+                }
+            }
+        }
+
         seen.insert(incoming.id);
         auto& m = members_[incoming.id];
         m.id = incoming.id;
         if (!incoming.name.empty()) m.name = incoming.name;
         if (!incoming.avatarUrl.empty()) m.avatarUrl = incoming.avatarUrl;
+        if (!incoming.aliases.empty()) m.aliases = incoming.aliases;
         m.sourceKind = SourceKind::WebBridge;
         m.muted = incoming.muted;
         m.talking = incoming.talking;
         m.active = true;
         m.lastSeenNs = now;
-        m.isSelf = incoming.isSelf ||
-                   (!config_.selfMemberId.empty() && m.id == config_.selfMemberId) ||
-                   (!config_.selfMemberName.empty() && m.name == config_.selfMemberName);
+        m.isSelf = false;
         auto git = config_.memberGainDb.find(m.id);
         m.gainDb = (git != config_.memberGainDb.end()) ? git->second : 0.0f;
         auto mit = config_.memberMuted.find(m.id);
@@ -321,6 +366,7 @@ void MemberAudioHub::UpsertWebTracks(const std::vector<MemberInfo>& members,
     }
 
     for (auto& [id, m] : members_) {
+        if (id == kTrackIdSelf) continue;
         if (m.sourceKind == SourceKind::WebBridge && seen.find(id) == seen.end()) {
             m.active = false;
             m.talking = false;
@@ -385,6 +431,7 @@ void MemberAudioHub::UpsertDesktopMembers(const std::vector<MemberInfo>& members
     }
 
     for (auto& [id, m] : members_) {
+        if (id == kTrackIdSelf) continue;
         if (m.sourceKind == SourceKind::DesktopClient && seen.find(id) == seen.end()) {
             m.active = false;
             m.talking = false;
@@ -634,16 +681,21 @@ void MemberAudioHub::PushWebAudioFrame(uint16_t webSlot, const float* samples, u
     }
 
     std::string memberId;
-    std::string fallbackName = "WebUser-" + std::to_string(webSlot);
+    std::string fallbackName;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         status_.webAudioPackets += 1;
         auto it = webSlotMap_.find(webSlot);
-        if (it != webSlotMap_.end() && !it->second.empty()) {
-            memberId = it->second;
+        if (it == webSlotMap_.end() || it->second.empty()) {
+            // Drop binary packets for unannounced/filtered placeholder slots instead of creating phantom WebUser-N tracks
+            return;
+        }
+        memberId = it->second;
+        auto mit = members_.find(memberId);
+        if (mit != members_.end() && !mit->second.name.empty()) {
+            fallbackName = mit->second.name;
         } else {
-            memberId = "web_slot_" + std::to_string(webSlot);
-            webSlotMap_[webSlot] = memberId;
+            fallbackName = memberId;
         }
     }
 

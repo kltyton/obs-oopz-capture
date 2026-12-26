@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -51,7 +52,8 @@ public:
     void SetCloudApiStatus(bool connected, bool inVoice, const std::string& channelName,
                            const std::string& statusText, const std::string& lastError);
     void SetAutoDetectedSelfProfile(const std::string& uid, const std::string& name,
-                                    const std::string& avatarUrl, const std::string& localAvatarPath = "");
+                                    const std::string& avatarUrl, const std::string& localAvatarPath = "",
+                                    const std::vector<std::string>& extraAliases = {});
     void SetDesktopWasapiStatus(bool active, uint32_t pid, const std::string& lastError);
     void ReportDesktopWasapiActivity(uint32_t frames, float peak);
     void SetMockActive(bool active);
@@ -114,6 +116,7 @@ private:
     SystemStatus status_;
     std::string autoSelfUid_;
     std::string autoSelfName_;
+    std::set<std::string> autoSelfAliases_;
     uint64_t lastWebSelfAudioNs_ = 0;
 
     std::map<std::string, MemberInfo> members_;

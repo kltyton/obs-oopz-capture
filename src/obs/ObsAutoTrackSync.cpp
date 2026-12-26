@@ -104,6 +104,7 @@ void ObsAutoTrackSync::SyncTick() {
         std::string memberId;
         std::string sourceId;
         std::string displayName;
+        std::vector<std::string> aliases;
         bool isMixSource = false;
         MixSourceMode mixMode = MixSourceMode::AllMembers;
     };
@@ -139,6 +140,7 @@ void ObsAutoTrackSync::SyncTick() {
         dt.memberId = m.id;
         dt.sourceId = "obs_oopz_member_source";
         dt.displayName = "OOPZ - " + (m.name.empty() ? m.id : m.name);
+        dt.aliases = m.aliases;
         desired.push_back(std::move(dt));
         ++remoteCount;
     }
@@ -197,6 +199,31 @@ void ObsAutoTrackSync::SyncTick() {
                                               : (1u << dedicatedBit);
 
         auto it = existingById.find(dt.memberId);
+        if (it == existingById.end() && !dt.isMixSource && !dt.aliases.empty()) {
+            // Migrate an existing OBS source in-place when numeric pid resolves to canonical hex uid
+            for (const auto& alias : dt.aliases) {
+                if (alias.empty() || alias == dt.memberId) continue;
+                auto aliasIt = existingById.find(alias);
+                if (aliasIt != existingById.end()) {
+                    obs_data_t* ms = obs_source_get_settings(aliasIt->second.source);
+                    if (ms) {
+                        obs_data_set_string(ms, "oopz_member_id", dt.memberId.c_str());
+                        obs_data_set_string(ms, "member_key", dt.memberId.c_str());
+                        obs_source_update(aliasIt->second.source, ms);
+                        obs_data_release(ms);
+                    }
+                    if (aliasIt->second.currentName != dt.displayName) {
+                        obs_source_set_name(aliasIt->second.source, dt.displayName.c_str());
+                        aliasIt->second.currentName = dt.displayName;
+                    }
+                    aliasIt->second.memberId = dt.memberId;
+                    desiredIds.insert(alias);
+                    missingSinceMs_.erase(alias);
+                    it = aliasIt;
+                    break;
+                }
+            }
+        }
         if (it != existingById.end()) {
             // Update display name if player's real OOPZ nickname arrived/changed
             if (it->second.currentName != dt.displayName) {

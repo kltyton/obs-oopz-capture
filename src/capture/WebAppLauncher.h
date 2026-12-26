@@ -35,7 +35,8 @@ public:
 
 private:
     void MonitorAndInjectLoop(uint16_t cdpPort);
-    bool InjectIntoTarget(const std::string& wsPath, uint16_t cdpPort, const std::string& jsCode);
+    bool MaintainCdpSession(const std::string& wsPath, uint16_t cdpPort,
+                            const std::string& jsCode, bool& hasReloadedOnce);
     std::string BuildEmbeddedCaptureScript(uint16_t bridgePort) const;
     static uint16_t PickFreeLocalPort();
     static bool HttpGetLocal(uint16_t port, const std::string& path, std::string& outBody);

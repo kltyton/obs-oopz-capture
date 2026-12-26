@@ -19,7 +19,13 @@ CircularAvatarWidget::CircularAvatarWidget(QWidget* parent) : QWidget(parent) {
 
 void CircularAvatarWidget::SetData(const QPixmap& pixmap, const QString& fallbackInitial,
                                    bool talking, bool muted) {
+    const qint64 nextKey = pixmap.isNull() ? 0 : pixmap.cacheKey();
+    if (nextKey == pixmapKey_ && fallbackInitial == initial_ &&
+        talking == talking_ && muted == muted_) {
+        return;
+    }
     pixmap_ = pixmap;
+    pixmapKey_ = nextKey;
     initial_ = fallbackInitial;
     talking_ = talking;
     muted_ = muted;
@@ -268,8 +274,15 @@ void MemberCardWidget::UpdateState(const MemberInfo& info, int trackNumber) {
         nameLabel_->setToolTip(displayName);
     }
 
-    selfBadge_->setVisible(info.id == kTrackIdSelf || info.isSelf);
-    trackBadge_->setText(QStringLiteral("音轨 %1").arg(trackNumber));
+    const bool nextIsSelf = (info.id == kTrackIdSelf || info.isSelf);
+    if (nextIsSelf != currentIsSelf_) {
+        currentIsSelf_ = nextIsSelf;
+        selfBadge_->setVisible(nextIsSelf);
+    }
+    if (trackNumber != currentTrackNum_) {
+        currentTrackNum_ = trackNumber;
+        trackBadge_->setText(QStringLiteral("音轨 %1").arg(trackNumber));
+    }
 
     const bool effectiveMuted = info.muted || info.userMuted;
     const bool effectiveTalking = info.talking && !effectiveMuted;
@@ -279,15 +292,22 @@ void MemberCardWidget::UpdateState(const MemberInfo& info, int trackNumber) {
         ApplyCardStyle(effectiveTalking);
     }
 
-    if (effectiveMuted) {
-        stateLabel_->setText(info.userMuted ? QStringLiteral("已静音") : QStringLiteral("闭麦"));
-        stateLabel_->setStyleSheet(QStringLiteral("color: #EF4444; font-size: 11px; background: transparent;"));
-    } else if (effectiveTalking) {
-        stateLabel_->setText(QStringLiteral("说话中"));
-        stateLabel_->setStyleSheet(QStringLiteral("color: #22C55E; font-size: 11px; font-weight: 600; background: transparent;"));
-    } else {
-        stateLabel_->setText(QStringLiteral("静默"));
-        stateLabel_->setStyleSheet(QStringLiteral("color: #6E737D; font-size: 11px; background: transparent;"));
+    const int nextVisualState = effectiveMuted ? (info.userMuted ? 3 : 2) : (effectiveTalking ? 1 : 0);
+    if (nextVisualState != currentVisualState_) {
+        currentVisualState_ = nextVisualState;
+        if (nextVisualState == 3) {
+            stateLabel_->setText(QStringLiteral("已静音"));
+            stateLabel_->setStyleSheet(QStringLiteral("color: #EF4444; font-size: 11px; background: transparent;"));
+        } else if (nextVisualState == 2) {
+            stateLabel_->setText(QStringLiteral("闭麦"));
+            stateLabel_->setStyleSheet(QStringLiteral("color: #EF4444; font-size: 11px; background: transparent;"));
+        } else if (nextVisualState == 1) {
+            stateLabel_->setText(QStringLiteral("说话中"));
+            stateLabel_->setStyleSheet(QStringLiteral("color: #22C55E; font-size: 11px; font-weight: 600; background: transparent;"));
+        } else {
+            stateLabel_->setText(QStringLiteral("静默"));
+            stateLabel_->setStyleSheet(QStringLiteral("color: #6E737D; font-size: 11px; background: transparent;"));
+        }
     }
 
     if (currentUserMuted_ != info.userMuted) {

@@ -3,7 +3,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 title OBS-OOPZ-Capture 安装程序
 
 echo ============================================================
-echo   OBS-OOPZ-Capture v1.3.0 插件安装程序 (Windows x64)
+echo   OBS-OOPZ-Capture v1.3.1 插件安装程序 (Windows x64)
 echo ============================================================
 echo.
 

@@ -25,6 +25,7 @@ protected:
 
 private:
     QPixmap pixmap_;
+    qint64 pixmapKey_ = 0;
     QString initial_;
     bool talking_ = false;
     bool muted_ = false;
@@ -81,6 +82,9 @@ private:
     bool currentTalking_ = false;
     bool currentMuted_ = false;
     bool currentUserMuted_ = false;
+    bool currentIsSelf_ = false;
+    int currentTrackNum_ = -1;
+    int currentVisualState_ = -1; // 0=idle, 1=talking, 2=muted, 3=userMuted
     QString currentName_;
 
     CircularAvatarWidget* avatarWidget_ = nullptr;

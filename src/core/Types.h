@@ -135,6 +135,7 @@ struct MemberInfo {
     std::string name;
     std::string avatarUrl;
     std::string localAvatarPath;
+    std::vector<std::string> aliases;
     SourceKind sourceKind = SourceKind::Unknown;
     bool talking = false;
     bool muted = false;

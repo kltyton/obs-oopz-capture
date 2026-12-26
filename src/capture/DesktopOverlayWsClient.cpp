@@ -259,10 +259,17 @@ void DesktopOverlayWsClient::RefreshLocalDesktopProfile() {
                 if (inner.is_object() && inner.contains("data") && inner["data"].is_object()) {
                     const auto& d = inner["data"];
                     const std::string uid = d.value("uid", "");
+                    std::string pid;
+                    if (d.contains("pid")) {
+                        if (d["pid"].is_string()) pid = d["pid"].get<std::string>();
+                        else if (d["pid"].is_number_integer()) pid = std::to_string(d["pid"].get<int64_t>());
+                    }
                     const std::string name = d.value("name", "");
                     const std::string avatar = d.value("avatar", "");
-                    if (!uid.empty() || !name.empty() || !avatar.empty()) {
-                        hub_.SetAutoDetectedSelfProfile(uid, name, avatar);
+                    if (!uid.empty() || !pid.empty() || !name.empty() || !avatar.empty()) {
+                        std::vector<std::string> aliases;
+                        if (!pid.empty()) aliases.push_back(pid);
+                        hub_.SetAutoDetectedSelfProfile(uid, name, avatar, "", aliases);
                     }
                 }
             }
@@ -301,6 +308,7 @@ void DesktopOverlayWsClient::RunLoop() {
 
     RefreshLocalDesktopProfile();
     auto lastProfileScan = std::chrono::steady_clock::now();
+    bool webOnlyDisconnectedSent = false;
 
     while (running_.load()) {
         reconnectRequested_.store(false);
@@ -319,10 +327,14 @@ void DesktopOverlayWsClient::RunLoop() {
 
         // Skip connecting when WebOnly mode is active
         if (cfg.captureMode == CaptureMode::WebOnly) {
-            hub_.SetDesktopWsStatus(false, false, "");
+            if (!webOnlyDisconnectedSent) {
+                hub_.SetDesktopWsStatus(false, false, "");
+                webOnlyDisconnectedSent = true;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             continue;
         }
+        webOnlyDisconnectedSent = false;
 
         const std::string host = cfg.desktopWsHost.empty() ? "127.0.0.1" : cfg.desktopWsHost;
         const uint16_t port = cfg.desktopWsPort == 0 ? kDefaultDesktopWsPort : cfg.desktopWsPort;

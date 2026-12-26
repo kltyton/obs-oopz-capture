@@ -836,42 +836,57 @@ void OopzDockWidget::OnUiTick() {
                                              : QStringLiteral("打开内置 OOPZ 网页版窗口（多人独立分轨）"));
     }
 
-    // Update top status badge
+    // Update top status badge (only mutate style/text when changed to avoid 20Hz repolish)
+    QString nextDotColor;
+    QString nextBadgeText;
     if (status.recording.active) {
-        statusDot_->setStyleSheet(QStringLiteral("background: #F43F5E; border-radius: 3px;"));
-        statusBadgeText_->setText(
-            QStringLiteral("录制 %1").arg(FormatDurationMs(status.recording.elapsedMs)));
+        nextDotColor = QStringLiteral("#F43F5E");
+        nextBadgeText = QStringLiteral("录制 %1").arg(FormatDurationMs(status.recording.elapsedMs));
     } else if (status.mockActive) {
-        statusDot_->setStyleSheet(QStringLiteral("background: #38BDF8; border-radius: 3px;"));
-        statusBadgeText_->setText(QStringLiteral("模拟 · %1 人").arg(members.size()));
+        nextDotColor = QStringLiteral("#38BDF8");
+        nextBadgeText = QStringLiteral("模拟 · %1 人").arg(members.size());
     } else if (status.webBridgeConnected) {
-        statusDot_->setStyleSheet(QStringLiteral("background: #22C55E; border-radius: 3px;"));
-        statusBadgeText_->setText(
-            QStringLiteral("%1 · %2 人").arg(isCompanion ? QStringLiteral("小号分轨") : QStringLiteral("网页版")).arg(members.size()));
+        nextDotColor = QStringLiteral("#22C55E");
+        nextBadgeText = QStringLiteral("%1 · %2 人")
+                            .arg(isCompanion ? QStringLiteral("小号分轨") : QStringLiteral("网页版"))
+                            .arg(members.size());
     } else if (!isWebPreferred && (status.desktopWsConnected || status.desktopWasapiActive)) {
-        statusDot_->setStyleSheet(QStringLiteral("background: #22C55E; border-radius: 3px;"));
-        statusBadgeText_->setText(QStringLiteral("桌面端 · %1 人").arg(members.size()));
+        nextDotColor = QStringLiteral("#22C55E");
+        nextBadgeText = QStringLiteral("桌面端 · %1 人").arg(members.size());
     } else {
-        statusDot_->setStyleSheet(QStringLiteral("background: #64748B; border-radius: 3px;"));
-        statusBadgeText_->setText(isCompanion ? QStringLiteral("待连小号") : QStringLiteral("等待进房"));
+        nextDotColor = QStringLiteral("#64748B");
+        nextBadgeText = isCompanion ? QStringLiteral("待连小号") : QStringLiteral("等待进房");
+    }
+    if (nextDotColor != lastStatusDotColor_) {
+        lastStatusDotColor_ = nextDotColor;
+        statusDot_->setStyleSheet(QStringLiteral("background: %1; border-radius: 3px;").arg(nextDotColor));
+    }
+    if (nextBadgeText != lastStatusBadgeText_) {
+        lastStatusBadgeText_ = nextBadgeText;
+        statusBadgeText_->setText(nextBadgeText);
     }
 
     // Update channel title (concise so it never clips next to quick pills)
+    QString nextChannelTitle;
     if (status.mockActive) {
-        channelTitleLabel_->setText(QStringLiteral("模拟房间 · %1 轨").arg(members.size()));
+        nextChannelTitle = QStringLiteral("模拟房间 · %1 轨").arg(members.size());
     } else if (status.webBridgeConnected) {
         const QString ch = status.webChannelName.empty()
                                ? (isCompanion ? QStringLiteral("小号伴随") : QStringLiteral("网页版"))
                                : QString::fromStdString(status.webChannelName);
-        channelTitleLabel_->setText(QStringLiteral("%1 · %2 轨").arg(ch).arg(members.size()));
+        nextChannelTitle = QStringLiteral("%1 · %2 轨").arg(ch).arg(members.size());
     } else if (!isWebPreferred && (status.desktopWsConnected || status.desktopWasapiActive)) {
         const QString stateTxt = (status.desktopInVoice || status.desktopLocalInVoiceRoom)
                                      ? QStringLiteral("语音中")
                                      : QStringLiteral("桌面端");
-        channelTitleLabel_->setText(QStringLiteral("%1 · %2 轨").arg(stateTxt).arg(members.size()));
+        nextChannelTitle = QStringLiteral("%1 · %2 轨").arg(stateTxt).arg(members.size());
     } else {
-        channelTitleLabel_->setText(isCompanion ? QStringLiteral("桌面端+小号 · %1 轨").arg(members.size())
-                                                : QStringLiteral("网页版 · %1 轨").arg(members.size()));
+        nextChannelTitle = isCompanion ? QStringLiteral("桌面端+小号 · %1 轨").arg(members.size())
+                                       : QStringLiteral("网页版 · %1 轨").arg(members.size());
+    }
+    if (nextChannelTitle != lastChannelTitleText_) {
+        lastChannelTitleText_ = nextChannelTitle;
+        channelTitleLabel_->setText(nextChannelTitle);
     }
 
     // Contextual 1-line guidance only when not yet connected

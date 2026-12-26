@@ -289,13 +289,16 @@ void WebBridgeServer::HandleWebBridgeText(const std::string& jsonText) {
         const bool inVoice = j.value("inVoice", false);
         const std::string channelName = j.value("channelName", "");
         const std::string selfUid = j.value("selfUid", "");
+        const std::string selfPid = j.value("selfPid", "");
         const std::string selfName = j.value("selfName", "");
         const std::string selfAvatar = j.value("selfAvatar", "");
         const bool isCompanion = (config_.Get().captureMode == CaptureMode::CompanionWebDesktop);
 
         // In Companion mode, the companion account is NOT the main user (do NOT overwrite main user's self profile!)
-        if (!isCompanion && (!selfUid.empty() || !selfName.empty() || !selfAvatar.empty())) {
-            hub_.SetAutoDetectedSelfProfile(selfUid, selfName, selfAvatar);
+        if (!isCompanion && (!selfUid.empty() || !selfPid.empty() || !selfName.empty() || !selfAvatar.empty())) {
+            std::vector<std::string> selfAliases;
+            if (!selfPid.empty()) selfAliases.push_back(selfPid);
+            hub_.SetAutoDetectedSelfProfile(selfUid, selfName, selfAvatar, "", selfAliases);
         }
 
         std::vector<MemberInfo> members;
@@ -307,6 +310,17 @@ void WebBridgeServer::HandleWebBridgeText(const std::string& jsonText) {
                 const uint16_t slot = static_cast<uint16_t>(t.value("slot", 0));
                 std::string uid = t.value("uid", "");
                 std::string name = t.value("name", "");
+                const bool muted = t.value("muted", false);
+                const bool talking = t.value("talking", false);
+
+                // Defense-in-depth: ignore unresolved muted placeholder tracks (no real UID and muted)
+                const bool isPlaceholderUid = uid.empty() ||
+                                              uid.rfind("slot_", 0) == 0 ||
+                                              uid.rfind("web_slot_", 0) == 0;
+                if (isPlaceholderUid && muted && !talking) {
+                    continue;
+                }
+
                 if (uid.empty()) uid = "web_slot_" + std::to_string(slot);
                 if (name.empty()) name = "OOPZ 好友 " + std::to_string(slot);
 
@@ -315,17 +329,46 @@ void WebBridgeServer::HandleWebBridgeText(const std::string& jsonText) {
                 m.name = name;
                 m.avatarUrl = t.value("avatar", "");
                 m.sourceKind = SourceKind::WebBridge;
-                m.talking = t.value("talking", false);
-                m.muted = t.value("muted", false);
+                m.talking = talking;
+                m.muted = muted;
+                if (t.contains("aliases") && t["aliases"].is_array()) {
+                    for (const auto& a : t["aliases"]) {
+                        if (a.is_string()) {
+                            std::string s = a.get<std::string>();
+                            if (!s.empty()) m.aliases.push_back(std::move(s));
+                        }
+                    }
+                }
+
+                auto matchesIdOrAlias = [&](const std::string& target) -> bool {
+                    if (target.empty()) return false;
+                    if (uid == target) return true;
+                    for (const auto& a : m.aliases) {
+                        if (a == target) return true;
+                    }
+                    return false;
+                };
+
                 // In Companion mode: exclude the companion's own account if echoed, AND let MemberAudioHub
                 // match the main desktop user via IsSelfMatchLocked so main user isn't duplicated as a remote track!
                 if (isCompanion) {
-                    if ((!selfUid.empty() && uid == selfUid) || (!selfName.empty() && name == selfName)) {
+                    if (matchesIdOrAlias(selfUid) || matchesIdOrAlias(selfPid) ||
+                        (!selfName.empty() && name == selfName)) {
                         continue;
                     }
-                    m.isSelf = hub_.IsSelfMember(uid, name);
+                    bool isMainSelf = hub_.IsSelfMember(uid, name);
+                    if (!isMainSelf) {
+                        for (const auto& a : m.aliases) {
+                            if (hub_.IsSelfMember(a, "")) {
+                                isMainSelf = true;
+                                break;
+                            }
+                        }
+                    }
+                    m.isSelf = isMainSelf;
                 } else {
-                    m.isSelf = (!selfUid.empty() && uid == selfUid) || (!selfName.empty() && name == selfName);
+                    m.isSelf = matchesIdOrAlias(selfUid) || matchesIdOrAlias(selfPid) ||
+                               (!selfName.empty() && name == selfName);
                 }
                 m.active = true;
 

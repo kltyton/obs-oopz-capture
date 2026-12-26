@@ -113,6 +113,64 @@ int main() {
         ASSERT_TRUE(hub.GetEffectiveSource() == SourceKind::DesktopClient);
     }
 
+    // Regression: __self__ must NEVER be deactivated by SetDesktopWsStatus(false),
+    // SetWebBridgeStatus(false), UpsertWebTracks, or UpsertDesktopMembers (500ms flicker fix)
+    {
+        auto c = cfgMgr.Get();
+        c.captureMode = CaptureMode::WebOnly;
+        cfgMgr.Update(c, false);
+        hub.SetWebBridgeStatus(true, true, "防闪烁测试房", 1);
+
+        // Simulate WASAPI mic driving __self__ (sourceKind = DesktopClient)
+        hub.PushSelfMicAudio48kStereo(stereo.data(), kFrameBlockSamples, ts + 5'000'000'000ull);
+        hub.SetDesktopWsStatus(false, false, "");
+        auto afterDeskOff = hub.GetMembers();
+        ASSERT_TRUE(!afterDeskOff.empty() && afterDeskOff[0].id == kTrackIdSelf && afterDeskOff[0].active);
+
+        // Simulate WebBridge slot 0 driving __self__ (sourceKind = WebBridge)
+        hub.PushWebAudioFrame(0, mono.data(), kFrameBlockSamples, kDefaultSampleRate, 1, ts + 6'000'000'000ull);
+        MemberInfo friend1;
+        friend1.id = "478201635";
+        friend1.name = "好友A";
+        friend1.sourceKind = SourceKind::WebBridge;
+        friend1.active = true;
+        hub.UpsertWebTracks({friend1}, {{static_cast<uint16_t>(1), "478201635"}});
+        auto afterUpsert = hub.GetMembers();
+        ASSERT_TRUE(afterUpsert.size() == 2 && afterUpsert[0].id == kTrackIdSelf && afterUpsert[0].active);
+
+        // Regression: Unannounced binary slot packets must NOT create phantom WebUser-N members
+        hub.PushWebAudioFrame(9, mono.data(), kFrameBlockSamples, kDefaultSampleRate, 1, ts + 6'100'000'000ull);
+        auto afterGhostPkt = hub.GetMembers();
+        ASSERT_TRUE(afterGhostPkt.size() == 2);
+
+        // Regression: Seamless pid -> canonical hex uid migration via aliases without duplicates
+        MemberInfo friend1Upgraded;
+        friend1Upgraded.id = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4";
+        friend1Upgraded.name = "真实昵称A";
+        friend1Upgraded.avatarUrl = "https://usercdn.oopz.cn/a.png";
+        friend1Upgraded.aliases = {"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4", "478201635"};
+        friend1Upgraded.sourceKind = SourceKind::WebBridge;
+        friend1Upgraded.active = true;
+        hub.UpsertWebTracks({friend1Upgraded}, {{static_cast<uint16_t>(1), friend1Upgraded.id}});
+        auto afterMigrate = hub.GetMembers();
+        ASSERT_TRUE(afterMigrate.size() == 2);
+        ASSERT_TRUE(afterMigrate[1].id == friend1Upgraded.id);
+        ASSERT_TRUE(afterMigrate[1].name == "真实昵称A");
+
+        // Regression: Self matching by pid alias also deduplicates cleanly
+        hub.SetAutoDetectedSelfProfile("uid_self", "kltyton", "https://usercdn.oopz.cn/avatar.png", "", {"998877665"});
+        MemberInfo selfByPid;
+        selfByPid.id = "998877665";
+        selfByPid.name = "OOPZ 好友 2";
+        selfByPid.sourceKind = SourceKind::WebBridge;
+        selfByPid.active = true;
+        hub.UpsertWebTracks({friend1Upgraded, selfByPid},
+                            {{static_cast<uint16_t>(1), friend1Upgraded.id},
+                             {static_cast<uint16_t>(2), "998877665"}});
+        auto afterSelfPid = hub.GetMembers();
+        ASSERT_TRUE(afterSelfPid.size() == 2);
+    }
+
     std::filesystem::remove(cfgPath, ec);
     std::cout << "test_member_hub PASSED\n";
     return 0;

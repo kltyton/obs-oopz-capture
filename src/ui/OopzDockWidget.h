@@ -77,6 +77,9 @@ private:
 
     std::vector<std::string> renderedMemberOrder_;
     std::map<std::string, MemberCardWidget*> cardWidgets_;
+    QString lastStatusDotColor_;
+    QString lastStatusBadgeText_;
+    QString lastChannelTitleText_;
 
     // Essential settings
     QComboBox* modeCombo_ = nullptr;

@@ -20,7 +20,7 @@ OBS Studio 的 OOPZ 多轨语音捕获与说话人标注插件（Windows 10/11 x
 
 ## 安装与卸载
 
-1. 前往 [Releases](https://github.com/kltyton/obs-oopz-capture/releases) 下载 `obs-oopz-capture-v1.3.0-windows-x64.zip` 并完整解压。
+1. 前往 [Releases](https://github.com/kltyton/obs-oopz-capture/releases) 下载 `obs-oopz-capture-v1.3.1-windows-x64.zip` 并完整解压。
 2. 关闭正在运行的 OBS Studio，双击运行 **`install_to_obs.bat`**（若 OBS 安装在 `C:\Program Files`，请右键「以管理员身份运行」）：
    - 自动扫描本机全部 OBS 安装目录，安装多个 OBS 时按编号选择，并自动清理 `ProgramData` 旧版残留避免版本冲突；
    - 另提供兼容 Windows PowerShell 5.1+ 的 `install_to_obs.ps1`。
